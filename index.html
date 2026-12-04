@@ -234,13 +234,27 @@ const SHOP = { open:"13:00", close:"22:00" /* 最後收客時間 */, step:30, ca
 const PAYS=[["cash","現金"],["linepay","LINE Pay"],["twpay","台灣Pay"],["jkopay","街口支付"],["pxpay","全支付"],["easywallet","悠遊付"],["icashpay","icash Pay"],["card","信用卡"],["transfer","銀行轉帳"]];
 const payName=id=>(PAYS.find(p=>p[0]===id)||[,id])[1];
 const SKEY="salon-settings-v1";
-function applySettings(s){if(s){LIFF_ID=s.liffId||"";SHOP.closedWeekdays=s.closedWeekdays||[];SHOP.closedDates=s.closedDates||[];SHOP.blocked=s.blocked||{};if(s.reward)SHOP.reward=s.reward;if(s.goal)SHOP.goal=s.goal;if(s.pay)SHOP.pay=s.pay;if(s.qr)SHOP.qr=s.qr;if(Array.isArray(s.plans))SHOP.plans=s.plans}}
+function applySettings(s){if(s){LIFF_ID=s.liffId||"";SHOP.closedWeekdays=s.closedWeekdays||[];SHOP.closedDates=s.closedDates||[];SHOP.blocked=s.blocked||{};if(s.reward)SHOP.reward=s.reward;if(s.goal)SHOP.goal=s.goal;if(s.pay)SHOP.pay=s.pay;if(s.qr)SHOP.qr=s.qr;if(Array.isArray(s.plans))SHOP.plans=s.plans;SHOP.designers=Array.isArray(s.designers)?s.designers:[]}}
 if(!CLOUD){try{applySettings(JSON.parse(localStorage.getItem(SKEY)||"null"))}catch(e){}}
-function saveSettings(){const today=ymd(new Date()),blocked={};for(const [d,t] of Object.entries(SHOP.blocked||{}))if(d>=today&&t.length)blocked[d]=t;SHOP.blocked=blocked;
-  const v={closedWeekdays:SHOP.closedWeekdays,closedDates:SHOP.closedDates,blocked,reward:SHOP.reward,goal:SHOP.goal,pay:SHOP.pay,qr:SHOP.qr,plans:SHOP.plans,liffId:LIFF_ID};
+function saveSettings(){const today=ymd(new Date()),keep=o=>{const r={};for(const [d,t] of Object.entries(o||{}))if(d>=today&&t.length)r[d]=t;return r},blocked=keep(SHOP.blocked);SHOP.blocked=blocked;
+  DS().forEach(x=>{x.blocked=keep(x.blocked);x.offDates=(x.offDates||[]).filter(d=>d>=today)});
+  const v={closedWeekdays:SHOP.closedWeekdays,closedDates:SHOP.closedDates,blocked,designers:DS(),reward:SHOP.reward,goal:SHOP.goal,pay:SHOP.pay,qr:SHOP.qr,plans:SHOP.plans,liffId:LIFF_ID};
   if(CLOUD){fdb.collection("config").doc("shop").set(v).catch(e=>console.warn("設定儲存失敗",e));return}
   try{localStorage.setItem(SKEY,JSON.stringify(v))}catch(e){}}
 const isClosed=(d,k)=>SHOP.closedWeekdays.includes(d.getDay())||SHOP.closedDates.includes(k);
+/* ===== 設計師：存在 config/shop.designers（後台「店家設定 → 設計師」）。沒設定時就是只有一位設計師，和以前一樣 =====
+   每位：{id, name, on（接受線上預約）, off:[每週休的星期], offDates:[休假日], blocked:{日期:[關閉時段]}}
+   每位設計師同一時間接一位客人；舊預約沒有 designer 欄位的，算第一位設計師的 */
+function DS(){return SHOP.designers||(SHOP.designers=[])}
+const dById=id=>DS().find(x=>x.id===id);
+const dOf=b=>b.designer||(DS()[0]&&DS()[0].id)||"";
+const dName=id=>(dById(id)||{}).name||"";
+const dOnline=()=>DS().filter(x=>x.on!==false);
+const dOff=(x,k)=>!!x&&((x.off||[]).includes(new Date(k+"T00:00:00").getDay())||(x.offDates||[]).includes(k));
+/* 客人這次可以排給誰：指定的那位，或「不指定」= 所有開放線上預約的設計師 */
+const dCands=want=>want?dOnline().filter(x=>x.id===want):dOnline();
+const dayOff=(k,want)=>DS().length>0&&dCands(want).every(x=>dOff(x,k));
+const bName=b=>dName(dOf(b))||b.designerName||"";
 
 /* ===== 價目表：存在資料庫 config/menu（後台「價目設定」修改），網站和 LINE 自動回覆都讀這一份 =====
    下面只是第一次使用時的預設值；dur = 預約要鎖住的時間（分鐘） */
@@ -300,7 +314,7 @@ async function addBooking(b){
   if(!CLOUD){const l=load();l.push(b);save(l);return b}
   const ref=fdb.collection("bookings").doc();b.id=ref.id;const batch=fdb.batch();
   batch.set(ref,b);
-  batch.set(fdb.collection("avail").doc(ref.id),{date:b.date,time:b.time,dur:b.dur||SHOP.step,status:b.status});
+  batch.set(fdb.collection("avail").doc(ref.id),{date:b.date,time:b.time,dur:b.dur||SHOP.step,status:b.status,...(b.designer?{designer:b.designer}:{})});
   await batch.commit();return b}
 /* 店家改狀態（確認、婉拒、取消）；改完請後端用 LINE 通知客人（客人有綁定 LINE 才會發） */
 async function changeStatus(b,st){const t=new Date().toISOString(),extra=st==="cancelled"?{cancelledBy:"shop"}:{};
@@ -310,6 +324,10 @@ async function changeStatus(b,st){const t=new Date().toISOString(),extra=st==="c
   batch.update(fdb.collection("avail").doc(b.id),{status:st});
   await batch.commit();
   api("status",{id:b.id}).then(r=>{if(r.sent)flashMsg("已用 LINE 通知客人。")}).catch(er=>console.warn("LINE 通知失敗",er))}
+/* 店家把預約改給另一位設計師 */
+async function changeDesigner(b,did){const v={designer:did,designerName:dName(did)};
+  if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
+  const batch=fdb.batch();batch.update(fdb.collection("bookings").doc(b.id),v);batch.update(fdb.collection("avail").doc(b.id),{designer:did});await batch.commit()}
 /* 店家調整這筆預約要鎖住的時間 */
 async function changeDur(b,dur){if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){x.dur=dur;save(l)}return}
   const batch=fdb.batch();batch.update(fdb.collection("bookings").doc(b.id),{dur});batch.update(fdb.collection("avail").doc(b.id),{dur});await batch.commit()}
@@ -335,7 +353,7 @@ function seedMenu(){if(menuState===false&&isAdmin)fdb.collection("config").doc("
 /* ===== 狀態 ===== */
 const sel = { wash:null, care:{}, perm:new Set(), dye:new Set(), addon:new Set() }; // care: {id:{len, ext:Set}}
 let pickPay=null;
-let pickDate=null, pickTime=null, lastBooking=null, view="menu";
+let pickDate=null, pickTime=null, lastBooking=null, view="menu", pickD="" /* 指定的設計師，空白 = 不指定 */;
 
 const $=s=>document.querySelector(s);
 const money=n=>"$"+n.toLocaleString("en-US");
@@ -416,12 +434,18 @@ function slotsOf(){const [oh,om]=SHOP.open.split(":").map(Number),[ch,cm]=SHOP.c
 const isActive=b=>b.status==="pending"||b.status==="confirmed"||b.status==="booked";
 const addMin=(t,m)=>{const [h,x]=t.split(":").map(Number),e=h*60+x+m;return `${pad(e/60|0)}:${pad(e%60)}`};
 /* 每筆預約從開始時間占到「開始＋所需時間（dur）」：待確認的也算，店家確認過的整段鎖住 */
-function occ(date,skip){const o={};load().forEach(b=>{if(!isActive(b)||b.date!==date||(skip&&bkey(b)===skip))return;
+function occ(date,skip,did){const o={};load().forEach(b=>{if(!isActive(b)||b.date!==date||(skip&&bkey(b)===skip)||(did&&dOf(b)!==did))return;
   const n=Math.max(1,Math.ceil((b.dur||SHOP.step)/SHOP.step));for(let i=0;i<n;i++){const t=addMin(b.time,i*SHOP.step);o[t]=(o[t]||0)+(b.status==="confirmed"?SHOP.capacity:1)}});return o}
 /* 這個開始時間能不能放得下 dur 分鐘；店家在行事曆關閉的時段（現場客、其他服務）也不能預約；最後收客時間之後不檢查 */
-function canStart(date,time,dur,skip){const o=occ(date,skip),bl=(SHOP.blocked||{})[date]||[],n=Math.max(1,Math.ceil((dur||SHOP.step)/SHOP.step));
+/* did = 設計師；有設計師時只看他的預約、他的休假和關閉時段（加上全店關閉的時段） */
+function canStart(date,time,dur,skip,did){const x=did&&dById(did);if(x&&dOff(x,date))return false;
+  const o=occ(date,skip,did),bl=[...((SHOP.blocked||{})[date]||[]),...((x&&x.blocked||{})[date]||[])],n=Math.max(1,Math.ceil((dur||SHOP.step)/SHOP.step));
   for(let i=0;i<n;i++){const t=addMin(time,i*SHOP.step);if(i>0&&t>SHOP.close)break;if(bl.includes(t)||(o[t]||0)>=SHOP.capacity)return false}return true}
-function slotBlocked(date,time,dur){return !canStart(date,time,dur)}
+/* 這個時段排得進去的設計師（want 空白 = 不指定，挑當天預約最少的那位）；沒設定設計師時回傳 {id:""} */
+function pickDesigner(date,time,dur,want,skip){if(!DS().length)return canStart(date,time,dur,skip)?{id:""}:null;
+  const n=id=>load().filter(b=>isActive(b)&&b.date===date&&dOf(b)===id).length;
+  return dCands(want).filter(x=>canStart(date,time,dur,skip,x.id)).sort((a,b)=>n(a.id)-n(b.id))[0]||null}
+function slotBlocked(date,time,dur){return !pickDesigner(date,time,dur,pickD)}
 /* 預約代碼：4 位數，查詢、取消時要和手機號碼一起輸入 */
 function genCode(){const used=new Set(load().filter(x=>isActive(x)&&!isPast(x.date,x.time)).map(x=>x.code));
   for(let i=0;i<50;i++){const c=String(1000+Math.floor(Math.random()*9000));if(!used.has(c))return c}return String(Date.now()%9000+1000)}
@@ -436,16 +460,19 @@ function renderBook(){
   if(!items.length){$("#v-book").innerHTML=`<div class="empty"><p>請先到「價目表」選擇想預約的項目。</p><button class="btn" data-go="menu">前往價目表</button></div>`;return}
   const days=[];const now=new Date();
   for(let i=0;i<SHOP.days;i++){const d=new Date(now.getFullYear(),now.getMonth(),now.getDate()+i);days.push(d)}
-  if(pickDate){const pd=new Date(pickDate+"T00:00:00");if(isClosed(pd,pickDate)){pickDate=null;pickTime=null}}
+  if(pickD&&!dCands(pickD).length)pickD="";
+  const showD=dOnline().length>1;
+  if(pickDate){const pd=new Date(pickDate+"T00:00:00");if(isClosed(pd,pickDate)||dayOff(pickDate,pickD)){pickDate=null;pickTime=null}}
   const dur=durOf(items);
-  if(!pickDate){const first=days.find(d=>!isClosed(d,ymd(d))&&dayHasSlot(ymd(d),dur));pickDate=first?ymd(first):null}
+  if(!pickDate){const first=days.find(d=>!isClosed(d,ymd(d))&&!dayOff(ymd(d),pickD)&&dayHasSlot(ymd(d),dur));pickDate=first?ymd(first):null}
   if(pickTime&&(isPast(pickDate,pickTime)||slotBlocked(pickDate,pickTime,dur)))pickTime=null;
   const {sum,up}=totals(items);
   $("#v-book").innerHTML=`
+  ${showD?`<h2 class="sec">選擇設計師</h2><div class="chips" id="f-designer"><button class="chip" data-designer="" aria-pressed="${!pickD}">不指定（誰有空都可以）</button>${dOnline().map(x=>`<button class="chip" data-designer="${esc(x.id)}" aria-pressed="${pickD===x.id}">${esc(x.name||"設計師")}</button>`).join("")}</div>`:""}
   <h2 class="sec">選擇日期</h2>
-  <div class="dates">${days.map(d=>{const k=ymd(d),closed=isClosed(d,k),full=!closed&&!dayHasSlot(k,dur);
-    return `<button class="date" data-date="${k}" aria-pressed="${pickDate===k}" ${closed||full?"disabled":""}>
-      <span class="w">${d.getMonth()+1}月</span><span class="d">${d.getDate()}</span><span class="w">${closed?"公休":full?"額滿":"週"+WK[d.getDay()]}</span></button>`}).join("")}</div>
+  <div class="dates">${days.map(d=>{const k=ymd(d),closed=isClosed(d,k),off=!closed&&dayOff(k,pickD),full=!closed&&!off&&!dayHasSlot(k,dur);
+    return `<button class="date" data-date="${k}" aria-pressed="${pickDate===k}" ${closed||off||full?"disabled":""}>
+      <span class="w">${d.getMonth()+1}月</span><span class="d">${d.getDate()}</span><span class="w">${closed?"公休":off?"休假":full?"額滿":"週"+WK[d.getDay()]}</span></button>`}).join("")}</div>
   <h2 class="sec">選擇時間</h2><p class="sec-note">你選的項目約需 <b>${durText(dur)}</b>，只會顯示時間夠用的時段。</p>
   ${pickDate?`<div class="times">${slotsOf().map(t=>{const dis=isPast(pickDate,t)||slotBlocked(pickDate,t,dur);
     return `<button class="chip" data-time="${t}" aria-pressed="${pickTime===t}" ${dis?"disabled":""}>${t}</button>`}).join("")}</div>`:`<p class="sec-note">近期已無可預約時段。</p>`}
@@ -466,7 +493,8 @@ function renderBook(){
     <h2 class="sec">預約內容</h2>
     <div class="card"><ul class="sum">${items.map(i=>`<li><span>${esc(i.name)}</span><span>${money(i.price)}${i.up?" up":""}</span></li>`).join("")}</ul>
       <div class="total"><span>預估金額</span><span>${money(sum)}${up?" 起":""}</span></div>
-      <p class="meta" style="margin:6px 0 0">預計需要 ${durText(dur)}${pickTime?`（${pickTime}–${addMin(pickTime,dur)}）`:""}</p></div>
+      <p class="meta" style="margin:6px 0 0">預計需要 ${durText(dur)}${pickTime?`（${pickTime}–${addMin(pickTime,dur)}）`:""}</p>
+      ${showD?`<p class="meta" style="margin:4px 0 0">設計師：${pickD?esc(dName(pickD)):"不指定，由店家安排當時有空的設計師"}</p>`:""}</div>
     ${lineBox()}
     <p class="err" id="f-err" hidden></p>
     <div class="actions"><button class="btn" type="submit" id="f-submit">確認預約</button><button class="btn ghost" type="button" data-go="menu">修改項目</button></div>
@@ -475,7 +503,8 @@ function renderBook(){
 }
 $("#v-book").addEventListener("click",e=>{
   const t=e.target.closest("button");if(!t)return;
-  if(t.dataset.date){pickDate=t.dataset.date;pickTime=null;keepForm(renderBook)}
+  if(t.dataset.designer!==undefined){pickD=t.dataset.designer;pickTime=null;keepForm(renderBook)}
+  else if(t.dataset.date){pickDate=t.dataset.date;pickTime=null;keepForm(renderBook)}
   else if(t.dataset.time){pickTime=t.dataset.time;keepForm(renderBook)}
   else if(t.dataset.pay){pickPay=t.dataset.pay;document.querySelectorAll("#f-pay .chip").forEach(c=>c.setAttribute("aria-pressed",c===t))}
   else if(t.dataset.newbook!==undefined){lastBooking=null;resetSel();go("menu")}
@@ -590,10 +619,11 @@ $("#v-book").addEventListener("submit",async e=>{
   if(needJoin()){renderBook();return}
   const pay=F.pay?(SHOP.pay.includes(pickPay)?pickPay:SHOP.pay[0]):null;
   const btn=$("#f-submit");btn.disabled=true;btn.textContent="送出中…";let b;
-  if(CLOUD){try{const r=await api("book",{name,phone,note,date:pickDate,time:pickTime,pay,sel:selPayload(),self:readSelf(),idToken:lineUser?liff.getIDToken():null});b=r.booking;if(r.member){setLM(r.member);editMember=false}}
+  if(CLOUD){try{const r=await api("book",{name,phone,note,date:pickDate,time:pickTime,designer:pickD,pay,sel:selPayload(),self:readSelf(),idToken:lineUser?liff.getIDToken():null});b=r.booking;if(r.member){setLM(r.member);editMember=false}}
     catch(er){console.warn(er);btn.disabled=false;btn.textContent="確認預約";if(/過期/.test(er.message)){lineExpired();keepForm(renderBook)}
       return fail(er.user?er.message:"網路不穩，預約沒有送出，請再按一次。")}}
-  else{b={code:genCode(),name,phone,note,date:pickDate,time:pickTime,dur,items,total:sum,up,pay,status:"pending",source:"online",self:readSelf(),createdAt:new Date().toISOString()};await addBooking(b)}
+  else{const dz=pickDesigner(pickDate,pickTime,dur,pickD);b={code:genCode(),name,phone,note,date:pickDate,time:pickTime,dur,items,total:sum,up,pay,status:"pending",source:"online",self:readSelf(),createdAt:new Date().toISOString()};
+    if(dz&&dz.id){b.designer=dz.id;b.designerName=dz.name||"";if(!pickD)b.anyDesigner=true}await addBooking(b)}
   if(F.member&&$("#f-join")?.checked){try{if(!(await fetchMember(phone)))await joinMember(name,phone,"");setMe(phone)}catch(er){console.warn(er)}}
   lastBooking=b;pickTime=null;renderBook();window.scrollTo(0,0);updateBar();
 });
@@ -605,6 +635,7 @@ function renderTicket(){const b=lastBooking;
     <p class="meta">預約代碼（查詢、取消時要用）</p><div class="code">${b.code}</div>
     <p style="margin:0;font-family:var(--f-display);font-size:21px">${fmtDate(b.date)} ${b.time}–${addMin(b.time,b.dur||SHOP.step)}</p>
     <p class="meta">${esc(b.name)}・${b.phone}</p>
+    ${DS().length>1&&bName(b)?`<p class="meta" style="margin:0">設計師：<b>${esc(bName(b))}</b></p>`:""}
     ${F.member&&getMember(b.phone)?`<p class="meta" style="color:var(--gold)">會員・目前 ${getMember(b.phone).points} 點，到店消費後由店家幫你集點</p>`:""}</div>
     <div class="card" style="margin-top:12px"><ul class="sum">${b.items.map(i=>`<li><span>${esc(i.name)}</span><span>${money(i.price)}${i.up?" up":""}</span></li>`).join("")}</ul>
     <div class="total"><span>預估金額</span><span>${money(b.total)}${b.up?" 起":""}</span></div></div>
@@ -645,7 +676,7 @@ async function doLookup(mode){const res=$("#res");let cred;
   if(!found.length){res.innerHTML=`<p class="empty">${mode==="line"?"這個 LINE 帳號還沒有預約紀錄。可以改用手機號碼和預約代碼查詢。":"找不到符合的預約。"}</p>`;return}
   res.innerHTML=found.map(b=>{const past=isPast(b.date,b.time);
     return `<div class="card"><div class="row"><span class="name">${fmtDate(b.date)} ${b.time}</span>${stTag(b)}</div>
-    <p class="meta">代碼 ${b.code}・${esc(b.name)}・約 ${durText(b.dur||SHOP.step)}</p>
+    <p class="meta">代碼 ${b.code}・${esc(b.name)}・約 ${durText(b.dur||SHOP.step)}${DS().length>1&&bName(b)?`・設計師 ${esc(bName(b))}`:""}</p>
     <p class="meta">${b.items.map(i=>esc(i.name)).join("、")}</p>
     <p class="meta">預估 ${money(b.total)}${b.up?" 起":""}${F.pay&&b.pay?`・${payName(b.pay)}`:""}${b.note?`・備註：${esc(b.note)}`:""}</p>
     ${b.status==="pending"&&!past?`<p class="meta" style="color:var(--gold)">店家確認後才算預約成功${b.line?"，結果會用 LINE 通知你":""}。</p>`:""}
@@ -788,7 +819,8 @@ function renderAdmin(){
     ${id!=="cash"&&SHOP.pay.includes(id)?`${SHOP.qr[id]?`<img src="${SHOP.qr[id]}" alt="${n} 收款碼"><button class="chip" data-qrdel="${id}">移除收款碼</button>`:""}
     <label class="upl" for="qr-${id}">${SHOP.qr[id]?"更換":"上傳收款碼"}<input type="file" accept="image/*" id="qr-${id}" data-qrup="${id}"></label>`:""}</div>`).join("")}</div>
   <p class="err" id="pay-err" hidden></p>`:""}
-  <h2 class="sec">每週固定公休</h2><p class="sec-note">點選要休息的星期，可複選。</p>
+  ${designersHTML()}
+  <h2 class="sec">全店每週固定公休</h2><p class="sec-note">整間店休息的星期，可複選。只有某位設計師休假，請在上面「設計師」裡設定。</p>
   <div class="chips">${[1,2,3,4,5,6,0].map(i=>`<button class="chip" data-wd="${i}" aria-pressed="${SHOP.closedWeekdays.includes(i)}">週${WK[i]}</button>`).join("")}</div>
   <h2 class="sec">指定休假日</h2><p class="sec-note">國定假日、店休、員工旅遊等單日休息。</p>
   <form id="cd" novalidate><div style="display:flex;gap:8px"><input class="t" type="date" id="cd-date" min="${ymd(new Date())}" style="flex:1;min-width:0"><button class="btn" type="submit">加入</button></div></form>
@@ -805,7 +837,7 @@ function renderAdmin(){
   $("#v-admin").innerHTML=sub+body;drawQRs($("#v-admin"));
 }
 let adminPhone=null,adminRedeem=false,adminFlash="";
-let adminTab="cal",calMonth=0,calDay=ymd(new Date()),adminAct=null,phoneMsg="",phoneErr="";
+let adminTab="cal",calMonth=0,calDay=ymd(new Date()),adminAct=null,phoneMsg="",phoneErr="",calD="" /* 行事曆只看某位設計師 */,calBlk="" /* 關閉時段：空白=全店 */,adminDz=null;
 const ST={pending:["待確認","past"],booked:["待確認","past"],confirmed:["已確認","on"],cancelled:["已取消","off"],declined:["已婉拒","off"]};
 let adminDur=null,adminRec=null;
 const selfTxt=x=>[x.permDate||x.permAmt?`上次燙 ${x.permDate||""}${x.permAmt?" "+money(x.permAmt):""}`:"",x.dyeDate||x.dyeAmt?`上次染 ${x.dyeDate||""}${x.dyeAmt?" "+money(x.dyeAmt):""}`:""].filter(Boolean).join("；");
@@ -813,7 +845,8 @@ const DUR_OPTS=[30,60,90,120,150,180,210,240,270,300,360];
 const durSel=(id,v,auto)=>`<select class="t" id="${id}">${auto?`<option value="">${auto}</option>`:""}${[...new Set([...DUR_OPTS,...(v&&!auto?[v]:[])])].sort((a,b)=>a-b).map(m=>`<option value="${m}" ${m===v&&!auto?"selected":""}>${durText(m)}</option>`).join("")}</select>`;
 function calHTML(){
   const now=new Date(),base=new Date(now.getFullYear(),now.getMonth()+calMonth,1),y=base.getFullYear(),m=base.getMonth();
-  const first=base.getDay(),dim=new Date(y,m+1,0).getDate(),all=load(),today=ymd(now);
+  const multi=DS().length>1;if(calD&&!dById(calD))calD="";if(calBlk&&!dById(calBlk))calBlk="";
+  const first=base.getDay(),dim=new Date(y,m+1,0).getDate(),all=load().filter(b=>!calD||dOf(b)===calD),today=ymd(now);
   const cnt={};all.filter(isActive).forEach(b=>{(cnt[b.date]=cnt[b.date]||{p:0,c:0})[b.status==="confirmed"?"c":"p"]++});
   const cells=[];for(let i=0;i<first;i++)cells.push(`<span></span>`);
   for(let d=1;d<=dim;d++){const dt=new Date(y,m,d),k=ymd(dt),c=cnt[k],cl=isClosed(dt,k);
@@ -822,14 +855,18 @@ function calHTML(){
   const day=all.filter(b=>b.date===calDay).sort((a,b)=>a.time.localeCompare(b.time)||(a.status==="cancelled")-(b.status==="cancelled"));
   const pend=all.filter(b=>(b.status==="pending"||b.status==="booked")&&!isPast(b.date,b.time)).length;
   const dd=new Date(calDay+"T00:00:00");
-  return `${pend?`<p class="notice">有 ${pend} 筆線上預約等待確認</p>`:""}
+  return `${pend?`<p class="notice">有 ${pend} 筆線上預約等待確認${calD?`（${esc(dName(calD))}）`:""}</p>`:""}
+  ${multi?`<div class="chips"><button class="chip" data-cald="" aria-pressed="${!calD}">全部設計師</button>${DS().map(x=>`<button class="chip" data-cald="${esc(x.id)}" aria-pressed="${calD===x.id}">${esc(x.name||"設計師")}</button>`).join("")}</div>`:""}
   <div class="row" style="margin-top:16px"><button class="chip" data-cmon="-1" aria-label="上個月">‹</button><span class="name">${y} 年 ${m+1} 月</span><button class="chip" data-cmon="1" aria-label="下個月">›</button></div>
   <div class="cal">${[..."日一二三四五六"].map(w=>`<span class="cw">${w}</span>`).join("")}${cells.join("")}</div>
   <p class="legend">數字是當天預約筆數：<i class="dc">2</i> 已確認　<i class="dp">1</i> 待確認</p>
   <h2 class="sec">${fmtDate(calDay)}${isClosed(dd,calDay)?"・公休":""}</h2>
+  ${multi&&!isClosed(dd,calDay)?(()=>{const o=DS().filter(x=>dOff(x,calDay));return o.length?`<p class="sec-note">今天休假：${o.map(x=>esc(x.name)).join("、")}</p>`:""})():""}
   <div class="list">${day.length?day.map(b=>{const [sl,sc]=ST[b.status]||ST.pending,act=isActive(b)&&!isPast(b.date,b.time);
     const k=bkey(b),dur=b.dur||SHOP.step;
     return `<div class="card bk ${isActive(b)?"":"dim"}"><div class="row"><span class="name">${b.time}–${addMin(b.time,dur)}　${esc(b.name)}</span><span class="status ${sc}">${sl}</span></div>
+    ${multi?`<p class="meta" style="margin:2px 0 0">設計師：<b>${esc(dName(dOf(b))||b.designerName||"")}</b>${b.anyDesigner?"（客人不指定）":""}${act?` <button class="chip" data-adz="${k}">換設計師</button>`:""}</p>`:""}
+    ${adminDz===k?`<div class="confirm">改由哪位設計師服務？<select class="t" id="adz-sel">${DS().map(x=>`<option value="${esc(x.id)}" ${x.id===dOf(b)?"selected":""}>${esc(x.name)}</option>`).join("")}</select><div class="actions"><button class="btn" data-adz-save="${k}">儲存</button><button class="btn ghost" data-adz-no>取消</button></div></div>`:""}
     <p class="meta">${b.phone}・${b.source==="phone"?"電話預約":"線上預約"}・代碼 ${b.code}${b.source!=="phone"?(b.lineUid?"・LINE 已綁定":"・未綁 LINE"):""}</p>
     <p class="meta">${b.items.map(i=>esc(i.name)).join("、")||"未指定項目"}${b.note?`・${esc(b.note)}`:""}</p>
     <p class="meta">鎖定 ${durText(dur)}${act?` <button class="chip" data-adur="${k}">調整時間</button>`:""}${b.status!=="cancelled"&&b.status!=="declined"?` <button class="chip" data-arec="${k}">填燙染紀錄</button>`:""}</p>
@@ -844,8 +881,10 @@ function calHTML(){
       :`<div class="actions">${b.status!=="confirmed"?`<button class="btn" data-aconfirm="${bkey(b)}">確認預約</button><button class="btn ghost" data-adecline="${bkey(b)}">婉拒</button>`:`<button class="btn ghost" data-acancel="${bkey(b)}">取消預約</button>`}</div>`):""}
     </div>`}).join(""):`<p class="sec-note">這天還沒有預約。</p>`}</div>
   <div class="actions"><button class="btn" data-atab="phone">在這天新增電話預約</button></div>
-  ${isClosed(dd,calDay)?"":(()=>{const bl=(SHOP.blocked||{})[calDay]||[],o=occ(calDay),act=Object.keys(o),ts=slotsOf().filter(t=>!isPast(calDay,t));
+  ${isClosed(dd,calDay)?"":(()=>{const bx=calBlk&&dById(calBlk),bl=((bx?bx.blocked:SHOP.blocked)||{})[calDay]||[],o=occ(calDay,null,calBlk),act=Object.keys(o),ts=slotsOf().filter(t=>!isPast(calDay,t));
     return `<h2 class="sec" style="font-size:18px">關閉時段</h2><p class="sec-note">現場客人或其他服務佔用的時間，點一下關閉，客人就不能選；再點一下重新開放。${bl.length?`目前關閉 ${bl.length} 個時段。`:""}</p>
+    ${multi?`<div class="chips"><button class="chip" data-calblk="" aria-pressed="${!calBlk}">全店（所有設計師）</button>${DS().map(x=>`<button class="chip" data-calblk="${esc(x.id)}" aria-pressed="${calBlk===x.id}">只關 ${esc(x.name||"設計師")}</button>`).join("")}</div>`:""}
+    ${bx&&dOff(bx,calDay)?`<p class="sec-note">${esc(bx.name)} 這天休假。</p>`:""}
     ${ts.length?`<div class="chips">${ts.map(t=>act.includes(t)&&!bl.includes(t)?`<button class="chip" disabled style="opacity:.45">${t} 已預約</button>`:`<button class="chip" data-blk="${t}" aria-pressed="${bl.includes(t)}">${bl.includes(t)?"✕ ":""}${t}</button>`).join("")}</div>`:`<p class="sec-note">這天已經沒有可以設定的時段。</p>`}`})()}`;
 }
 function phoneHTML(){
@@ -854,6 +893,7 @@ function phoneHTML(){
   <form id="pf" novalidate>
     <label class="f" for="p-name">客人姓名</label><input class="t" id="p-name" placeholder="王小美">
     <label class="f" for="p-phone">手機號碼</label><input class="t" id="p-phone" type="tel" inputmode="numeric" placeholder="0912345678">
+    ${DS().length>1?`<label class="f" for="p-dz">設計師</label><select class="t" id="p-dz">${DS().map(x=>`<option value="${esc(x.id)}" ${x.id===(calD||DS()[0].id)?"selected":""}>${esc(x.name)}${x.on===false?"（暫停線上預約）":""}</option>`).join("")}</select>`:""}
     <label class="f" for="p-date">日期</label><input class="t" id="p-date" type="date" min="${ymd(new Date())}" value="${calDay>=ymd(new Date())?calDay:ymd(new Date())}">
     <label class="f" for="p-time">時間</label><select class="t" id="p-time">${slotsOf().map(t=>`<option>${t}</option>`).join("")}</select>
     <label class="f" for="p-item">服務項目</label><select class="t" id="p-item"><option value="">未指定（到店再決定）</option>${items.map(i=>`<option value="${i.id}">${esc(i.name)}（${money(i.price)}${i.up?" 起":""}・${durText(durOf([i]))}）</option>`).join("")}</select>
@@ -863,6 +903,49 @@ function phoneHTML(){
     <div class="actions"><button class="btn" type="submit">登記預約</button></div>
   </form>`;
 }
+/* ===== 設計師管理（店家設定）：存在 config/shop.designers，大家都讀得到（只有名字和排班，沒有個資） ===== */
+let dzMsg="",dzErr="",dzRm=null;
+function designersHTML(){
+  const head=`<h2 class="sec">設計師</h2>`;
+  if(!DS().length)return head+`<p class="sec-note">目前只有一位設計師，客人預約不用選人。有新設計師時，在這裡填兩位的名字，客人預約時就可以指定設計師，或選「不指定」由系統排給有空的人。</p>
+    <form id="dz-start" class="card" novalidate><label class="f" for="dz-a">原本的設計師（之前的預約都算她的）</label><input class="t" id="dz-a" maxlength="12" placeholder="例：伶">
+    <label class="f" for="dz-b">新設計師</label><input class="t" id="dz-b" maxlength="12" placeholder="例：小美">
+    ${dzErr?`<p class="err">${dzErr}</p>`:""}<div class="actions"><button class="btn" type="submit">開始分設計師預約</button></div></form>`;
+  const busy=id=>load().filter(b=>isActive(b)&&dOf(b)===id&&b.date>=ymd(new Date())).length;
+  return head+`<p class="sec-note">每位設計師同一時間接一位客人，休假和關閉時段分開算。「暫停線上預約」的設計師，客人在網站上選不到（店家還是可以幫他登記電話預約）。</p>
+  <div class="list">${DS().map((x,i)=>`<div class="card">
+    <div class="row"><input class="t" data-dzname="${esc(x.id)}" value="${esc(x.name||"")}" maxlength="12" style="flex:1;min-width:0;margin-right:8px" aria-label="設計師名字">
+      <button class="chip" data-dzon="${esc(x.id)}" aria-pressed="${x.on!==false}">${x.on!==false?"✓ 接受線上預約":"暫停線上預約"}</button></div>
+    <p class="meta" style="margin:10px 0 0">每週固定休假</p>
+    <div class="chips" style="margin-top:4px">${[1,2,3,4,5,6,0].map(w=>`<button class="chip" data-dzwd="${esc(x.id)}|${w}" aria-pressed="${(x.off||[]).includes(w)}">週${WK[w]}</button>`).join("")}</div>
+    <p class="meta" style="margin:10px 0 0">指定休假日</p>
+    <form class="dz-date" data-dz="${esc(x.id)}" novalidate style="display:flex;gap:8px;margin-top:4px"><input class="t" type="date" min="${ymd(new Date())}" style="flex:1;min-width:0"><button class="btn" type="submit">加入</button></form>
+    ${(x.offDates||[]).length?`<div class="chips">${x.offDates.slice().sort().map(d=>`<button class="chip" data-dzrmdate="${esc(x.id)}|${d}">${fmtDate(d)} ✕</button>`).join("")}</div>`:""}
+    ${(x.offDates||[]).some(d=>load().some(b=>isActive(b)&&b.date===d&&dOf(b)===x.id))?`<p class="err">休假日當天已有 ${esc(x.name)} 的預約，請記得聯絡客人改期或換設計師。</p>`:""}
+    ${i>0?(dzRm===x.id?`<div class="confirm">${busy(x.id)?`${esc(x.name)} 還有 ${busy(x.id)} 筆預約沒到，請先把預約改給其他設計師，或改用「暫停線上預約」。<div class="actions"><button class="btn ghost" data-dzrm-no>知道了</button></div>`:`確定移除 ${esc(x.name)}？舊的預約紀錄會保留。<div class="actions"><button class="btn danger" data-dzrm-yes="${esc(x.id)}">確定移除</button><button class="btn ghost" data-dzrm-no>先不要</button></div>`}</div>`
+      :`<div class="actions"><button class="chip" data-dzrm="${esc(x.id)}">移除這位設計師</button></div>`):`<p class="fine" style="margin:8px 0 0">第一位設計師：以前沒有指定設計師的預約都算她的。</p>`}
+  </div>`).join("")}</div>
+  <form id="dz-add" novalidate style="display:flex;gap:8px;margin-top:12px"><input class="t" id="dz-new" maxlength="12" placeholder="新設計師名字" style="flex:1;min-width:0"><button class="btn" type="submit">＋ 新增</button></form>
+  ${dzErr?`<p class="err">${dzErr}</p>`:""}${dzMsg?`<p class="meta" style="color:var(--ok)">${dzMsg}</p>`:""}`}
+const dzId=()=>"d"+Date.now().toString(36);
+$("#v-admin").addEventListener("change",e=>{const id=e.target.dataset&&e.target.dataset.dzname;if(!id)return;const x=dById(id),v=e.target.value.trim().slice(0,12);
+  if(!x)return;if(!v){e.target.value=x.name;return}x.name=v;saveSettings();dzMsg="已儲存名字。";dzErr=""});
+$("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if(!t)return;const d=t.dataset,y=window.scrollY,re=()=>{renderAdmin();window.scrollTo(0,y)};
+  if(d.dzon){const x=dById(d.dzon);if(!x)return;if(x.on!==false&&dOnline().length<=1){dzErr="至少要有一位設計師接受線上預約。";dzMsg="";return re()}x.on=x.on===false;saveSettings();dzMsg=x.on?`${x.name} 已開放線上預約。`:`${x.name} 已暫停線上預約。`;dzErr="";re();return}
+  if(d.dzwd){const [id,w]=d.dzwd.split("|"),x=dById(id);if(!x)return;const a=x.off=(x.off||[]).slice(),i=a.indexOf(+w);i<0?a.push(+w):a.splice(i,1);saveSettings();dzMsg=dzErr="";re();return}
+  if(d.dzrmdate){const [id,k]=d.dzrmdate.split("|"),x=dById(id);if(!x)return;x.offDates=(x.offDates||[]).filter(z=>z!==k);saveSettings();dzMsg=dzErr="";re();return}
+  if(d.dzrm){dzRm=d.dzrm;dzMsg=dzErr="";re();return}
+  if(d.dzrmNo!==undefined){dzRm=null;re();return}
+  if(d.dzrmYes){const x=dById(d.dzrmYes);SHOP.designers=DS().filter(z=>z.id!==d.dzrmYes);
+    if(DS().length&&!dOnline().length)DS()[0].on=true;saveSettings();dzRm=null;dzMsg=x?`已移除 ${x.name}。`:"";dzErr="";re();return}});
+$("#v-admin").addEventListener("submit",e=>{const f=e.target,y=window.scrollY,re=()=>{renderAdmin();window.scrollTo(0,y)};
+  if(f.id==="dz-start"){e.preventDefault();e.stopImmediatePropagation();const a=$("#dz-a").value.trim().slice(0,12),b=$("#dz-b").value.trim().slice(0,12);
+    if(!a||!b){dzErr="兩位設計師都要填名字。";re();$("#dz-a").value=a;$("#dz-b").value=b;return}
+    SHOP.designers=[{id:"d1",name:a,on:true,off:[],offDates:[],blocked:{}},{id:dzId(),name:b,on:true,off:[],offDates:[],blocked:{}}];saveSettings();dzErr="";dzMsg="已開始分設計師預約，客人預約時會看到「選擇設計師」。";re();return}
+  if(f.id==="dz-add"){e.preventDefault();e.stopImmediatePropagation();const n=$("#dz-new").value.trim().slice(0,12);if(!n){dzErr="請填寫名字。";dzMsg="";return re()}
+    DS().push({id:dzId(),name:n,on:true,off:[],offDates:[],blocked:{}});saveSettings();dzErr="";dzMsg=`已新增 ${n}。`;re();return}
+  if(f.classList.contains("dz-date")){e.preventDefault();e.stopImmediatePropagation();const x=dById(f.dataset.dz),k=f.querySelector("input").value;if(!x)return;
+    if(!k){dzErr="請先選日期。";dzMsg="";return re()}x.offDates=[...new Set([...(x.offDates||[]),k])].sort();saveSettings();dzErr="";dzMsg=`已加入 ${x.name} ${fmtDate(k)} 休假。`;re();return}},true);
 /* ===== 預約通知對象：店主固定收；其他人在 LINE 傳「綁定管理員 暗號」加入（Apps Script 寫進 notifyAdmins/{LINE ID}），暗號在 secure/notify，都只有店主看得到 ===== */
 let nfList=null,nfCode="",nfMsg="",nfErr="",nfRm=null;
 const nfNewCode=()=>String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000);
@@ -882,9 +965,10 @@ function notifyHTML(){if(!isOwner())return "";
   ${nfList.map(a=>`<div class="card"><div class="row"><span class="name" style="font-size:16px;word-break:break-all">${esc(a.lineName||"（沒有 LINE 名稱）")}</span>
     <span style="display:flex;gap:6px;flex-shrink:0"><button class="chip" data-nftoggle="${esc(a.uid)}" aria-pressed="${a.on!==false}">${a.on!==false?"✓ 通知中":"已暫停"}</button><button class="chip" data-nfrm="${esc(a.uid)}">移除</button></span></div>
     ${a.createdAt?`<p class="meta" style="margin:4px 0 0">${fmtT(a.createdAt)} 綁定</p>`:""}
+    ${DS().length>1?`<label class="f" style="margin-top:6px">收哪些預約的通知</label><select class="t" data-nfonly="${esc(a.uid)}"><option value="">全部預約</option>${DS().map(x=>`<option value="${esc(x.id)}" ${a.only===x.id?"selected":""}>只收 ${esc(x.name)} 的預約</option>`).join("")}</select>`:""}
     ${nfRm===a.uid?`<div class="confirm">確定移除 ${esc(a.lineName||"這位")} 嗎？之後不會再收到預約通知，要恢復得重新傳暗號。<div class="actions"><button class="btn danger" data-nfrm-yes="${esc(a.uid)}">確定移除</button><button class="btn ghost" data-nfrm-no>先不要</button></div></div>`:""}</div>`).join("")}</div>
   ${nfErr?`<p class="err">${nfErr}</p>`:""}${nfMsg?`<p class="meta" style="color:var(--ok)">${nfMsg}</p>`:""}
-  <p class="fine">對方傳暗號後，按「店家設定」重新整理就會出現。每多一位收通知的人，每則通知就多用一則 LINE 官方帳號的免費訊息額度。</p>`}
+  ${DS().length>1?`<p class="fine">設計師只想收自己的預約：讓他用自己的 LINE 傳暗號綁定，再把上面改成「只收 ○○ 的預約」。店主固定收全部。</p>`:""}<p class="fine">對方傳暗號後，按「店家設定」重新整理就會出現。每多一位收通知的人，每則通知就多用一則 LINE 官方帳號的免費訊息額度。</p>`}
 /* ===== LINE 會員：客人用 LINE 加入，資料存在 lineMembers/{LINE ID}（只有店家看得到） ===== */
 let lmList=null,lmQ="";
 function lmHTML(){if(lmList===null){lmList=false;fdb.collection("lineMembers").get().then(q=>{lmList=q.docs.map(d=>d.data()).sort((a,b)=>(b.createdAt||"").localeCompare(a.createdAt||""));reAdmin()}).catch(e=>{console.warn(e);lmList=[];reAdmin()})}
@@ -892,6 +976,8 @@ function lmHTML(){if(lmList===null){lmList=false;fdb.collection("lineMembers").g
   return `<h2 class="sec">LINE 會員</h2><p class="sec-note">客人用 LINE 加入會員後，預約會自動帶入資料，你確認或婉拒時會自動傳 LINE 通知他。${lmList?`目前 ${lmList.length} 位。`:""}</p>
   <input class="t" id="lm-q" placeholder="搜尋姓名或手機" value="${esc(lmQ)}">
   <div class="list" style="margin-top:12px">${!lmList?`<p class="sec-note">讀取中…</p>`:l.length?l.map(m=>`<div class="card"><div class="row"><span><b>${esc(m.name||"")}</b>　<span class="meta">${m.phone?fmtPhone(m.phone):""}</span></span><span class="meta">${m.createdAt?fmtT(m.createdAt):""} 加入</span></div>${m.lineName?`<p class="meta" style="margin:4px 0 0">LINE 名稱：${esc(m.lineName)}</p>`:""}</div>`).join(""):`<p class="sec-note">${q?"找不到符合的會員。":"還沒有會員。"}</p>`}</div>`}
+$("#v-admin").addEventListener("change",e=>{const id=e.target.dataset&&e.target.dataset.nfonly;if(!id)return;const a=(nfList||[]).find(x=>x.uid===id),v=e.target.value;if(!a)return;
+  fdb.collection("notifyAdmins").doc(id).update({only:v?v:firebase.firestore.FieldValue.delete()}).then(()=>{a.only=v||undefined;nfMsg=v?`${a.lineName||"這位"}之後只收 ${dName(v)} 的預約通知。`:`${a.lineName||"這位"}之後收全部預約通知。`;nfErr=""}).catch(er=>{console.warn(er);nfErr="更新失敗，請檢查網路。";nfMsg=""}).finally(()=>{const y=window.scrollY;renderAdmin();window.scrollTo(0,y)})});
 $("#v-admin").addEventListener("input",e=>{if(e.target.id==="lm-q"){lmQ=e.target.value;const p=e.target.selectionStart;reAdmin();const i=$("#lm-q");if(i){i.focus();i.setSelectionRange(p,p)}}});
 
 /* ===== 價目設定：網站和 LINE 自動回覆共用這一份；dur 是預約時要鎖住的時間 ===== */
@@ -961,7 +1047,13 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.atab){if(t.dataset.atab==="price"&&adminTab!=="price"){mEdit=null;mMsg=mErr=""}if(t.dataset.atab==="lm")lmList=null;if(t.dataset.atab==="set"){nfList=null;nfMsg=nfErr="";nfRm=null}if(t.dataset.atab==="wallet"&&adminTab!=="wallet"){wList=null;wPanel=wSel?wPanel:null}if(t.dataset.atab==="cards"&&adminTab!=="cards"){cList=null;cMode=null;cMsg=cErr=""}adminTab=t.dataset.atab;phoneMsg=phoneErr="";adminAct=null;renderAdmin();return}
   if(t.dataset.cmon){calMonth+=+t.dataset.cmon;re();return}
   if(t.dataset.cday){calDay=t.dataset.cday;adminAct=null;re();return}
-  if(t.dataset.blk){const a=(SHOP.blocked=SHOP.blocked||{})[calDay]=(SHOP.blocked[calDay]||[]).slice(),i=a.indexOf(t.dataset.blk);i<0?a.push(t.dataset.blk):a.splice(i,1);a.sort();saveSettings();re();return}
+  if(t.dataset.cald!==undefined){calD=t.dataset.cald;adminAct=null;re();return}
+  if(t.dataset.calblk!==undefined){calBlk=t.dataset.calblk;re();return}
+  if(t.dataset.blk){const owner=calBlk&&dById(calBlk)||SHOP,bo=owner.blocked=owner.blocked||{},a=bo[calDay]=(bo[calDay]||[]).slice(),i=a.indexOf(t.dataset.blk);i<0?a.push(t.dataset.blk):a.splice(i,1);a.sort();saveSettings();re();return}
+  if(t.dataset.adz){adminDz=adminDz===t.dataset.adz?null:t.dataset.adz;adminDur=adminRec=null;re();return}
+  if(t.dataset.adzNo!==undefined){adminDz=null;re();return}
+  if(t.dataset.adzSave){const b=load().find(x=>bkey(x)===t.dataset.adzSave),to=$("#adz-sel").value;adminDz=null;
+    if(b&&to&&to!==dOf(b)){const clash=!canStart(b.date,b.time,b.dur||SHOP.step,bkey(b),to);changeDesigner(b,to).then(()=>flashMsg(clash?`已改給 ${dName(to)}。注意：${dName(to)} 這段時間有其他預約、休假或關閉。`:`已改給 ${dName(to)}。`)).catch(er=>{console.warn(er);flashMsg("更新失敗，請檢查網路。")})}re();return}
   if(t.dataset.aconfirm){setStatus(t.dataset.aconfirm,"confirmed");re();return}
   if(t.dataset.adecline){adminAct={key:t.dataset.adecline,type:"decline"};re();return}
   if(t.dataset.acancel){adminAct={key:t.dataset.acancel,type:"cancel"};re();return}
@@ -970,7 +1062,7 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.adur){adminDur=adminDur===t.dataset.adur?null:t.dataset.adur;adminRec=null;re();return}
   if(t.dataset.adurNo!==undefined){adminDur=null;re();return}
   if(t.dataset.adurSave){const b=load().find(x=>bkey(x)===t.dataset.adurSave),dur=+$("#adur-sel").value;adminDur=null;
-    if(b){const clash=!canStart(b.date,b.time,dur,bkey(b));changeDur(b,dur).then(()=>flashMsg(clash?"已儲存。注意：和其他預約或關閉的時段重疊了。":"已改成鎖定 "+durText(dur)+"。")).catch(er=>{console.warn(er);flashMsg("更新失敗，請檢查網路。")})}re();return}
+    if(b){const clash=!canStart(b.date,b.time,dur,bkey(b),DS().length?dOf(b):"");changeDur(b,dur).then(()=>flashMsg(clash?"已儲存。注意：和其他預約或關閉的時段重疊了。":"已改成鎖定 "+durText(dur)+"。")).catch(er=>{console.warn(er);flashMsg("更新失敗，請檢查網路。")})}re();return}
   if(t.dataset.arec){adminRec=adminRec===t.dataset.arec?null:t.dataset.arec;adminDur=null;re();return}
   if(t.dataset.arecNo!==undefined){adminRec=null;re();return}
   if(t.dataset.paytoggle){const id=t.dataset.paytoggle,a=SHOP.pay;
@@ -990,19 +1082,21 @@ $("#v-admin").addEventListener("submit",async e=>{if(/^[wcx]-/.test(e.target.id)
     const name=$("#p-name").value.trim(),phone=$("#p-phone").value.replace(/\D/g,""),date=$("#p-date").value,time=$("#p-time").value,note=$("#p-note").value.trim();
     const it=allItems().find(i=>i.id===$("#p-item").value);
     const dur=+$("#p-dur").value||(it?durOf([it]):60);
-    const keep=()=>{const v={n:name,p:$("#p-phone").value,d:date,t:time,i:$("#p-item").value,o:note,u:$("#p-dur").value};renderAdmin();$("#p-name").value=v.n;$("#p-phone").value=v.p;$("#p-date").value=v.d;$("#p-time").value=v.t;$("#p-item").value=v.i;$("#p-note").value=v.o;$("#p-dur").value=v.u};
+    const did=DS().length?($("#p-dz")?$("#p-dz").value:DS()[0].id):"";
+    const keep=()=>{const v={n:name,p:$("#p-phone").value,d:date,t:time,i:$("#p-item").value,o:note,u:$("#p-dur").value};renderAdmin();$("#p-name").value=v.n;$("#p-phone").value=v.p;$("#p-date").value=v.d;$("#p-time").value=v.t;$("#p-item").value=v.i;$("#p-note").value=v.o;$("#p-dur").value=v.u;if($("#p-dz"))$("#p-dz").value=did};
     if(!name){phoneErr="請填寫客人姓名。";return keep()}
     if(!/^09\d{8}$/.test(phone)){phoneErr="手機號碼請輸入 09 開頭的 10 位數字。";return keep()}
     if(!date){phoneErr="請選擇日期。";return keep()}
     if(isPast(date,time)){phoneErr="這個時間已經過了。";return keep()}
     if(isClosed(new Date(date+"T00:00:00"),date)){phoneErr="這天是公休日，要先到店家設定取消公休。";return keep()}
     const ov=x=>{const m=t=>+t.slice(0,2)*60+ +t.slice(3);return m(x.time)<m(time)+dur&&m(time)<m(x.time)+(x.dur||SHOP.step)};
-    if(load().some(b=>b.status==="confirmed"&&b.date===date&&ov(b))){phoneErr="這段時間和已確認的預約重疊了，請換一個時間或縮短鎖定時間。";return keep()}
+    if(did&&dOff(dById(did),date)){phoneErr=`${dName(did)} 這天休假，要先到店家設定取消休假，或換一位設計師。`;return keep()}
+    if(load().some(b=>b.status==="confirmed"&&b.date===date&&(!did||dOf(b)===did)&&ov(b))){phoneErr=`這段時間和${DS().length>1?" "+dName(did)+" ":""}已確認的預約重疊了，請換一個時間或縮短鎖定時間。`;return keep()}
     const items=it?[{id:it.id,name:it.name,price:it.price,up:!!it.up,dur:it.dur||0}]:[];
-    const b={code:genCode(),name,phone,note,date,time,dur,items,total:it?it.price:0,up:!!(it&&it.up),pay:null,status:"confirmed",source:"phone",createdAt:new Date().toISOString(),confirmedAt:new Date().toISOString()};
+    const b={code:genCode(),name,phone,note,date,time,dur,items,total:it?it.price:0,up:!!(it&&it.up),pay:null,status:"confirmed",source:"phone",createdAt:new Date().toISOString(),confirmedAt:new Date().toISOString(),...(did?{designer:did,designerName:dName(did)}:{})};
     const l=load();try{await addBooking(b)}catch(er){console.warn(er);phoneErr="網路不穩，沒有登記成功，請再試一次。";return keep()}calDay=date;
-    const others=l.filter(x=>x!==b&&(x.status==="pending"||x.status==="booked")&&x.date===date&&ov(x)).length;
-    phoneMsg=`已登記 ${fmtDate(date)} ${time} ${name}，預約代碼 ${b.code}。${others?`同時段還有 ${others} 筆線上預約待確認，記得到行事曆處理。`:""}`;
+    const others=l.filter(x=>x!==b&&(x.status==="pending"||x.status==="booked")&&x.date===date&&(!did||dOf(x)===did)&&ov(x)).length;
+    phoneMsg=`已登記 ${fmtDate(date)} ${time} ${name}${DS().length>1?`（${dName(did)}）`:""}，預約代碼 ${b.code}。${others?`同時段還有 ${others} 筆線上預約待確認，記得到行事曆處理。`:""}`;
     renderAdmin();return}
   if(e.target.id==="adm"){admMsg=admErr="";const nm=$("#adm-name").value.trim().slice(0,20),ph=$("#adm-phone").value.replace(/\D/g,""),pw=$("#adm-pw").value,em=staffEmail(ph);
     const y=window.scrollY,re=()=>{renderAdmin();window.scrollTo(0,y);if($("#adm-phone")&&!admMsg){$("#adm-name").value=nm;$("#adm-phone").value=ph;$("#adm-pw").value=pw}};
@@ -1420,8 +1514,8 @@ const localDT=iso=>{if(!iso)return "";const d=new Date(iso);return `${ymd(d)} ${
 async function doExport(kind){const from=xFrom,to=xTo,inR=d=>d>=from&&d<=to;let rows,name;
   if(kind==="bookings"){let l;if(CLOUD){const q=await fdb.collection("bookings").where("date",">=",from).where("date","<=",to).get();l=q.docs.map(d=>d.data())}else l=load().filter(b=>inR(b.date));
     l.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
-    rows=[["日期","時間","姓名","手機","服務項目","預估金額","付款方式","狀態","來源","預約代碼","備註","建立時間","確認時間","取消時間","客人自填燙染"],
-      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):""])];name="Bookings"}
+    rows=[["日期","時間","設計師","姓名","手機","服務項目","預估金額","付款方式","狀態","來源","預約代碼","備註","建立時間","確認時間","取消時間","客人自填燙染"],
+      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),DS().length?(dName(dOf(b))||b.designerName||""):"",b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):""])];name="Bookings"}
   else if(kind==="wallet"){const ws=await findWallets(null,true);rows=[["時間","會員","手機","類型","金額","贈品","異動後餘額","實收金額","付款方式","說明","經手人"]];const all=[];
     for(const w of ws){const logs=await getLogs(w.tk);logs.forEach(x=>{if(inR(ymd(new Date(x.t))))all.push([x.t,w,x])})}
     all.sort((a,b)=>a[0].localeCompare(b[0]));
