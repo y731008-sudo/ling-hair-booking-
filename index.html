@@ -319,10 +319,9 @@ async function addBooking(b){
 /* 店家改狀態（確認、婉拒、取消）；改完請後端用 LINE 通知客人（客人有綁定 LINE 才會發） */
 async function changeStatus(b,st){const t=new Date().toISOString(),extra=st==="cancelled"?{cancelledBy:"shop"}:{};
   if(!CLOUD){const l=load(),x=l.find(y=>y.code===b.code&&y.date===b.date&&y.time===b.time&&isActive(y));if(x){Object.assign(x,{status:st,[st+"At"]:t},extra);save(l)}return}
-  const batch=fdb.batch();
-  batch.update(fdb.collection("bookings").doc(b.id),{status:st,[st+"At"]:t,...extra});
-  batch.update(fdb.collection("avail").doc(b.id),{status:st});
-  await batch.commit();
+  // 預約本身先更新；空檔表只給客人看哪些時段可選，它比對不到（或同步失敗）不能擋住店家確認
+  await fdb.collection("bookings").doc(b.id).update({status:st,[st+"At"]:t,...extra});
+  try{await fdb.collection("avail").doc(b.id).update({status:st})}catch(er){console.warn("空檔同步失敗",er)}
   api("status",{id:b.id}).then(r=>{if(r.sent)flashMsg("已用 LINE 通知客人。")}).catch(er=>console.warn("LINE 通知失敗",er))}
 /* 店家把預約改給另一位設計師 */
 async function changeDesigner(b,did){const v={designer:did,designerName:dName(did)};
@@ -343,7 +342,7 @@ function startCloud(){if(!CLOUD)return;let unsub=null;
   fauth.onAuthStateChanged(async u=>{if(unsub)unsub();isAdmin=false;seenIds=null;
     if(u){try{await fdb.collection("bookings").limit(1).get();isAdmin=true;seedMenu()}catch(e){isAdmin=false;adminLoginErr="這個帳號沒有店家權限。";fauth.signOut()}}
     const since=ymd(new Date(Date.now()-90*864e5));
-    unsub=fdb.collection(isAdmin?"bookings":"avail").where("date",">=",since).onSnapshot(q=>{CACHE=q.docs.map(d=>({id:d.id,...d.data()}));if(isAdmin)checkNewBookings(CACHE);refresh()},e=>console.warn(e));
+    unsub=fdb.collection(isAdmin?"bookings":"avail").where("date",">=",since).onSnapshot(q=>{CACHE=q.docs.map(d=>({...d.data(),id:d.id}));if(isAdmin)checkNewBookings(CACHE);refresh()},e=>console.warn(e));
     refresh()})}
 
 /* 資料庫還沒有價目表時，店家登入後自動存一份預設值 */
@@ -1019,7 +1018,7 @@ $("#v-admin").addEventListener("click",async e=>{const t=e.target.closest("butto
 
 /* 用預約編號找人：代碼只有兩位數，過去的預約可能用過同一個代碼 */
 const bkey=b=>b.id||(b.code+"_"+b.date+"_"+b.time);
-function setStatus(key,st){const b=load().find(x=>bkey(x)===key&&isActive(x));if(b)changeStatus(b,st).then(()=>{if(!CLOUD)renderAdmin()}).catch(er=>{console.warn(er);adminFlash="更新失敗，請檢查網路。";renderAdmin()})}
+function setStatus(key,st){const b=load().find(x=>bkey(x)===key&&isActive(x));if(b)changeStatus(b,st).then(()=>{if(!CLOUD)renderAdmin()}).catch(er=>{console.warn(er);adminFlash="更新失敗（"+(er.code||er.message||"未知錯誤")+"）。請檢查網路，或截圖回報。";renderAdmin()})}
 $("#v-admin").addEventListener("change",e=>{
   if(e.target.id==="a-goal"){const n=Math.max(1,Math.min(30,parseInt(e.target.value)||10));SHOP.goal=n;saveSettings();renderAdmin();renderMember()}
   if(e.target.id==="a-reward"){SHOP.reward=e.target.value;saveSettings();renderMember()}
