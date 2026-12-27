@@ -985,9 +985,12 @@ function lmHTML(){if(lmList===null){lmList=false;fdb.collection("lineMembers").g
   const q=lmQ.replace(/[\s-]/g,""),l=(lmList||[]).filter(m=>!q||(m.phone||"").includes(q)||(m.name||"").includes(lmQ.trim()));
   return `<h2 class="sec">LINE 會員</h2><p class="sec-note">客人用 LINE 加入會員後，預約會自動帶入資料，你確認或婉拒時會自動傳 LINE 通知他。${lmList?`目前 ${lmList.length} 位。`:""}</p>
   <input class="t" id="lm-q" placeholder="搜尋姓名或手機" value="${esc(lmQ)}">
-  <div class="list" style="margin-top:12px">${!lmList?`<p class="sec-note">讀取中…</p>`:l.length?l.map(m=>`<div class="card"><div class="row"><span><b>${esc(m.name||"")}</b>　<span class="meta">${m.phone?fmtPhone(m.phone):""}</span></span><span class="meta">${m.createdAt?fmtT(m.createdAt):""} 加入</span></div>${m.lineName?`<p class="meta" style="margin:4px 0 0">LINE 名稱：${esc(m.lineName)}</p>`:""}</div>`).join(""):`<p class="sec-note">${q?"找不到符合的會員。":"還沒有會員。"}</p>`}</div>`}
+  <div class="list" style="margin-top:12px">${!lmList?`<p class="sec-note">讀取中…</p>`:l.length?l.map(m=>`<div class="card"><div class="row"><span><b>${esc(m.name||"")}</b>　<span class="meta">${m.phone?fmtPhone(m.phone):""}</span></span><span class="meta">${m.createdAt?fmtT(m.createdAt):""} 加入</span></div>${m.lineName?`<p class="meta" style="margin:4px 0 0">LINE 名稱：${esc(m.lineName)}</p>`:""}${m.phone?lmHist(m.phone):""}</div>`).join(""):`<p class="sec-note">${q?"找不到符合的會員。":"還沒有會員。"}</p>`}</div>`}
 $("#v-admin").addEventListener("change",e=>{const id=e.target.dataset&&e.target.dataset.nfonly;if(!id)return;const a=(nfList||[]).find(x=>x.uid===id),v=e.target.value;if(!a)return;
   fdb.collection("notifyAdmins").doc(id).update({only:v?v:firebase.firestore.FieldValue.delete()}).then(()=>{a.only=v||undefined;nfMsg=v?`${a.lineName||"這位"}之後只收 ${dName(v)} 的預約通知。`:`${a.lineName||"這位"}之後收全部預約通知。`;nfErr=""}).catch(er=>{console.warn(er);nfErr="更新失敗，請檢查網路。";nfMsg=""}).finally(()=>{const y=window.scrollY;renderAdmin();window.scrollTo(0,y)})});
+/* 會員人數多，點開哪一位才讀取他的消費紀錄 */
+function lmHist(phone){const p=phone.replace(/\D/g,""),k="lm:"+p,open=histOpen===k;
+  return `<div class="actions" style="margin-top:8px"><button class="chip" type="button" data-lmhist="${p}" aria-expanded="${open}">${open?"收合消費紀錄":"看消費紀錄"}</button></div>${open?`<div class="hist" data-hist-phone="${p}">${histBody(p,true)}</div>`:""}`}
 $("#v-admin").addEventListener("input",e=>{if(e.target.id==="lm-q"){lmQ=e.target.value;const p=e.target.selectionStart;reAdmin();const i=$("#lm-q");if(i){i.focus();i.setSelectionRange(p,p)}}});
 
 /* ===== 價目設定：網站和 LINE 自動回覆共用這一份；dur 是預約時要鎖住的時間 ===== */
@@ -1054,7 +1057,7 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.nfrmNo!==undefined){nfRm=null;re();return}
   if(t.dataset.nfrmYes){const id=t.dataset.nfrmYes;t.disabled=true;
     fdb.collection("notifyAdmins").doc(id).delete().then(()=>{nfList=nfList.filter(x=>x.uid!==id);nfMsg="已移除。";nfErr=""}).catch(er=>{console.warn(er);nfErr="移除失敗，請檢查網路。";nfMsg=""}).finally(()=>{nfRm=null;re()});return}
-  if(t.dataset.atab){if(t.dataset.atab==="price"&&adminTab!=="price"){mEdit=null;mMsg=mErr=""}if(t.dataset.atab==="lm")lmList=null;if(t.dataset.atab==="set"){nfList=null;nfMsg=nfErr="";nfRm=null}if(t.dataset.atab==="cal")hist={};if(t.dataset.atab==="wallet"&&adminTab!=="wallet"){wList=null;wPanel=wSel?wPanel:null}if(t.dataset.atab==="cards"&&adminTab!=="cards"){cList=null;cMode=null;cMsg=cErr=""}adminTab=t.dataset.atab;phoneMsg=phoneErr="";adminAct=null;renderAdmin();return}
+  if(t.dataset.atab){if(t.dataset.atab==="price"&&adminTab!=="price"){mEdit=null;mMsg=mErr=""}if(t.dataset.atab==="lm"){lmList=null;hist={};histOpen=null}if(t.dataset.atab==="set"){nfList=null;nfMsg=nfErr="";nfRm=null}if(t.dataset.atab==="cal")hist={};if(t.dataset.atab==="wallet"&&adminTab!=="wallet"){wList=null;wPanel=wSel?wPanel:null}if(t.dataset.atab==="cards"&&adminTab!=="cards"){cList=null;cMode=null;cMsg=cErr=""}adminTab=t.dataset.atab;phoneMsg=phoneErr="";adminAct=null;renderAdmin();return}
   if(t.dataset.cmon){calMonth+=+t.dataset.cmon;re();return}
   if(t.dataset.cday){calDay=t.dataset.cday;adminAct=null;re();return}
   if(t.dataset.cald!==undefined){calD=t.dataset.cald;adminAct=null;re();return}
@@ -1075,6 +1078,7 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
     if(b){const clash=!canStart(b.date,b.time,dur,bkey(b),DS().length?dOf(b):"");changeDur(b,dur).then(()=>flashMsg(clash?"已儲存。注意：和其他預約或關閉的時段重疊了。":"已改成鎖定 "+durText(dur)+"。")).catch(er=>{console.warn(er);flashMsg("更新失敗，請檢查網路。")})}re();return}
   if(t.dataset.hist){const b=load().find(x=>bkey(x)===t.dataset.hist);if(!b)return;histOpen=histOpen===t.dataset.hist?null:t.dataset.hist;
     if(histOpen)ensureHist(b.phone,true);patchHist();return}
+  if(t.dataset.lmhist){const k="lm:"+t.dataset.lmhist;histOpen=histOpen===k?null:k;re();return}
   if(t.dataset.histRetry){delete hist[t.dataset.histRetry];patchHist();return}
   if(t.dataset.arec){adminRec=adminRec===t.dataset.arec?null:t.dataset.arec;adminDur=null;re();return}
   if(t.dataset.arecNo!==undefined){adminRec=null;re();return}
@@ -1410,9 +1414,13 @@ function ensureHist(phone,full){const h=hist[phone];
     Object.assign(n,{busy:false,ready:true,bookings:b.value||[],wallet:w.value?w.value.w:null,logs:w.value?w.value.logs:[],visits:v.value||[],
       bad:[b.reason&&"過去預約",w.reason&&"儲值紀錄",v.reason&&"燙染紀錄"].filter(Boolean)});patchHist()})}
 /* 只更新消費紀錄區塊，不重畫整頁，店家正在填的欄位才不會被清掉 */
-function patchHist(){if(view!=="admin"||adminTab!=="cal")return;const l=load();
+function patchHist(){if(view!=="admin")return;
+  document.querySelectorAll("[data-hist-phone]").forEach(el=>{el.innerHTML=histBody(el.dataset.histPhone,true)});
+  if(adminTab!=="cal")return;const l=load();
   document.querySelectorAll("[data-hist-box]").forEach(el=>{const b=l.find(x=>bkey(x)===el.dataset.histBox);if(b)el.innerHTML=histHTML(b)})}
-function histHTML(b){const k=bkey(b),open=histOpen===k;ensureHist(b.phone,open);const h=hist[b.phone];
+function histHTML(b){const k=bkey(b);return histBody(b.phone,histOpen===k,k)}
+/* k 是行事曆那筆預約的代號：本身不列入紀錄，並顯示「看全部／收合」；LINE 會員分頁不帶 k，直接列全部 */
+function histBody(phone,open,k){ensureHist(phone,open);const h=hist[phone];
   if(!h.ready)return `<b>消費紀錄</b><p class="meta">讀取中…</p>`;
   const past=h.bookings.filter(x=>bkey(x)!==k&&x.status==="confirmed"&&isPast(x.date,x.time)),day=iso=>ymd(new Date(iso));
   const rows=[...past.map(x=>({d:x.date,s:x.date+x.time,tag:"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",pre:x.total?"預估":"",r:x.total?money(x.total)+(x.up?" 起":""):""})),
@@ -1423,10 +1431,10 @@ function histHTML(b){const k=bkey(b),open=histOpen===k;ensureHist(b.phone,open);
   const sum=[["上次消費",last?last.replace(/-/g,"/"):"－"],["過去預約",h.bad.includes("過去預約")?"－":past.length+" 次"],["儲值餘額",h.bad.includes("儲值紀錄")?"－":h.wallet?money(h.wallet.balance||0):"未開卡"]];
   const more=rows.length>3||(!h.full&&(h.logs.length>=10||h.visits.length>=3)),show=open?rows:rows.slice(0,3);
   return `<b>消費紀錄</b>${rows.length||h.wallet?`<table class="htab sum"><thead><tr>${sum.map(x=>`<th scope="col">${x[0]}</th>`).join("")}</tr></thead><tbody><tr>${sum.map(x=>`<td>${x[1]}</td>`).join("")}</tr></tbody></table>`:""}
-    ${h.bad.length?`<p class="err">${h.bad.join("、")}讀取失敗。 <button class="chip" type="button" data-hist-retry="${esc(b.phone)}">重試</button></p>`:""}
+    ${h.bad.length?`<p class="err">${h.bad.join("、")}讀取失敗。 <button class="chip" type="button" data-hist-retry="${esc(phone)}">重試</button></p>`:""}
     ${rows.length?`<table class="htab"><thead><tr><th scope="col">日期</th><th scope="col">類型</th><th scope="col">項目</th><th scope="col">金額</th></tr></thead><tbody>${show.map(x=>`<tr><td><small>${x.d.slice(0,4)}</small>${x.d.slice(5).replace("-","/")}</td><td>${esc(x.tag)}</td><td>${esc(x.txt).replace(/\n/g,"<br>")||"－"}</td><td>${x.pre?`<small>${x.pre}</small>`:""}${esc(x.r)||"－"}</td></tr>`).join("")}</tbody></table>`:h.bad.length?"":`<p class="meta">還沒有消費紀錄${h.wallet?"":"，可能是新客人"}。</p>`}
     ${open&&h.busy?`<p class="meta">讀取完整紀錄中…</p>`:""}
-    ${more||open?`<button class="chip" type="button" data-hist="${k}" aria-expanded="${open}">${open?"收合":"看全部紀錄"}</button>`:""}`}
+    ${k&&(more||open)?`<button class="chip" type="button" data-hist="${k}" aria-expanded="${open}">${open?"收合":"看全部紀錄"}</button>`:""}`}
 async function delVisit(id,vid){if(!CLOUD){const all=loadC();all[id].visits=all[id].visits.filter(x=>x.vid!==vid);saveC(all);return}
   await fdb.collection("cards").doc(id).collection("visits").doc(vid).delete()}
 /* 照片縮小成 1000px 內的 JPEG，存在紀錄裡（Firestore 單筆上限 1MB） */
