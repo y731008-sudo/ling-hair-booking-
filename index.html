@@ -244,7 +244,9 @@ const SHOP = { open:"13:00", close:"22:00" /* 最後收客時間 */, step:30, ca
   pay:["cash","linepay","twpay"] /* 店家接受的付款方式 */, qr:{} /* 各付款方式的收款碼圖片 */,
   plans:[{id:"p1",pay:5000,bonus:500,gifts:[],on:true},{id:"p2",pay:10000,bonus:1000,gifts:[{name:"結構式系統護髮",kind:"service",n:1},{name:"洗髮精",kind:"product",n:1}],on:true}] /* 儲值方案（範例，店家設定可改） */ };
 const PAYS=[["cash","現金"],["linepay","LINE Pay"],["twpay","台灣Pay"],["jkopay","街口支付"],["pxpay","全支付"],["easywallet","悠遊付"],["icashpay","icash Pay"],["card","信用卡"],["transfer","銀行轉帳"]];
-const payName=id=>(PAYS.find(p=>p[0]===id)||[,id])[1];
+/* 結帳可選的付款方式：多了「儲值扣款」（只做記錄，餘額仍在「儲值會員」扣款） */
+const PAYS_CHK=[...PAYS,["wallet","儲值扣款"]];
+const payName=id=>(PAYS_CHK.find(p=>p[0]===id)||[,id])[1];
 const SKEY="salon-settings-v1";
 function applySettings(s){if(s){LIFF_ID=s.liffId||"";SHOP.closedWeekdays=s.closedWeekdays||[];SHOP.closedDates=s.closedDates||[];SHOP.blocked=s.blocked||{};if(s.reward)SHOP.reward=s.reward;if(s.goal)SHOP.goal=s.goal;if(s.pay)SHOP.pay=s.pay;if(s.qr)SHOP.qr=s.qr;if(Array.isArray(s.plans))SHOP.plans=s.plans;SHOP.designers=Array.isArray(s.designers)?s.designers:[]}}
 if(!CLOUD){try{applySettings(JSON.parse(localStorage.getItem(SKEY)||"null"))}catch(e){}}
@@ -350,7 +352,7 @@ function flashMsg(m){let el=$("#flash");if(!el){el=document.createElement("div")
   el.style.cssText="position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#2b211c;color:#fff;padding:10px 16px;border-radius:999px;z-index:60;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.25)";document.body.appendChild(el)}
   el.textContent=m;el.hidden=false;clearTimeout(el._t);el._t=setTimeout(()=>{el.hidden=true},3500)}
 function refresh(){if(view==="menu")renderMenu();if(view==="book"&&!lastBooking)keepForm(renderBook);
-  if(view==="admin"&&(adminTab==="cal"||(CLOUD&&!isAdmin)))renderAdmin()}
+  if(view==="admin"&&(adminTab==="cal"||(CLOUD&&!isAdmin))){if(adminChk)keepFormC(renderAdmin);else renderAdmin()}}
 function startCloud(){if(!CLOUD)return;let unsub=null;
   let lineStarted=false;
   fdb.collection("config").doc("shop").onSnapshot(d=>{if(d.exists)applySettings(d.data());refresh();if(!lineStarted){lineStarted=true;initLine()}},e=>{console.warn(e);if(!lineStarted){lineStarted=true;initLine()}});
@@ -897,7 +899,7 @@ function calHTML(){
       <div class="actions"><button class="btn" type="submit">儲存紀錄</button><button class="btn ghost" type="button" data-arec-no>取消</button></div></form>`:""}
     ${adminChk===k?`<form id="c-chk" data-key="${k}" class="confirm" novalidate><b>結帳登記</b>（以實收為準，價目表預估 ${money(estOf(b))}）
       <label class="f" for="k-amt">實收金額</label><input class="t" id="k-amt" type="number" inputmode="numeric" min="0" value="${b.paid?b.paid.amount:estOf(b)}" required>
-      <label class="f" for="k-pay">付款方式</label><select class="t" id="k-pay">${PAYS.map(([id,n])=>`<option value="${id}" ${id===((b.paid&&b.paid.pay)||b.pay||"cash")?"selected":""}>${n}</option>`).join("")}</select>
+      <label class="f" for="k-pay">付款方式</label><select class="t" id="k-pay">${PAYS_CHK.map(([id,n])=>`<option value="${id}" ${id===((b.paid&&b.paid.pay)||b.pay||"cash")?"selected":""}>${n}</option>`).join("")}</select><p class="meta">選「儲值扣款」只會記下這筆實收，不會扣儲值餘額；要扣餘額請到「儲值會員」扣款。</p>
       <div class="actions"><button class="btn" type="submit">儲存</button><button class="btn ghost" type="button" data-achk-no>取消</button></div></form>`:""}
     ${act?(adminAct&&adminAct.key===k?`<div class="confirm">${adminAct.type==="decline"?"確定婉拒這筆預約？":"確定取消這筆預約？"}時段會重新開放。<div class="actions"><button class="btn danger" data-ayes="${bkey(b)}">確定</button><button class="btn ghost" data-ano>先不要</button></div></div>`
       :`<div class="actions">${b.status!=="confirmed"?`<button class="btn" data-aconfirm="${bkey(b)}">確認預約</button><button class="btn ghost" data-adecline="${bkey(b)}">婉拒</button>`:`<button class="btn ghost" data-acancel="${bkey(b)}">取消預約</button>`}</div>`):""}
@@ -1437,7 +1439,7 @@ function histHTML(b){const k=bkey(b);return histBody(b.phone,histOpen===k,k)}
 function histBody(phone,open,k){ensureHist(phone,open);const h=hist[phone];
   if(!h.ready)return `<b>消費紀錄</b><p class="meta">讀取中…</p>`;
   const past=h.bookings.filter(x=>bkey(x)!==k&&x.status==="confirmed"&&isPast(x.date,x.time)),day=iso=>ymd(new Date(iso));
-  const rows=[...past.map(x=>({d:x.date,s:x.date+x.time,tag:"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",pre:x.total?"預估":"",r:x.total?money(x.total)+(x.up?" 起":""):""})),
+  const rows=[...past.map(x=>({d:x.date,s:x.date+x.time,tag:"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",pre:x.paid?"實收":(x.total?"預估":""),r:x.paid?money(x.paid.amount):(x.total?money(x.total)+(x.up?" 起":""):"")})),
     ...h.logs.filter(x=>x.type!=="open"&&x.type!=="edit").map(x=>({d:day(x.t),s:day(x.t)+fmtDT(x.t).slice(-5),tag:WT[x.type]||x.type,
       txt:[x.note||"",...(x.gifts||[]).map(g=>`${g.name} ${g.n>0?"＋":"−"}${Math.abs(g.n)}`)].filter(Boolean).join("\n"),r:x.amount?`${x.amount>0?"+":"−"}${money(Math.abs(x.amount))}`:""})),
     ...h.visits.map(x=>({d:x.date,s:x.date,tag:"燙染",txt:[x.permAmt?`燙 ${money(x.permAmt)}`:"",x.dyeAmt?`染 ${money(x.dyeAmt)}`:"",x.note||""].filter(Boolean).join("\n"),r:x.amount?money(x.amount):""}))].sort((a,c)=>c.s.localeCompare(a.s));
@@ -1553,7 +1555,7 @@ $("#v-admin").addEventListener("submit",async e=>{const id=e.target.id;if(!id.st
     if(!$("#k-amt").value)return flashMsg("請填實收金額。");
     const amt=Math.max(0,Math.round(+$("#k-amt").value||0)),pay=$("#k-pay").value;
     const btn=e.target.querySelector("[type=submit]");btn.disabled=true;btn.textContent="儲存中…";
-    saveCheckout(b,amt,pay).then(()=>{adminChk=null;flashMsg(`已登記實收 ${money(amt)}。`);renderAdmin()})
+    saveCheckout(b,amt,pay).then(()=>{adminChk=null;delete hist[b.phone];flashMsg(`已登記實收 ${money(amt)}。`);renderAdmin()})
       .catch(er=>{console.warn(er);btn.disabled=false;btn.textContent="儲存";flashMsg("儲存失敗，請檢查網路。")});return}
   if(id==="c-rec"){const b=load().find(x=>bkey(x)===e.target.dataset.key);if(!b)return;
     const date=$("#r-date").value,n=s=>Math.max(0,Math.round(+$(s).value||0)),permAmt=n("#r-pamt"),dyeAmt=n("#r-damt"),note=$("#r-note").value.trim().slice(0,200);
@@ -1607,7 +1609,7 @@ function statHTML(){const now=new Date();statMonth=statMonth||ymd(new Date(now.g
   <div class="card"><label class="f" for="st-month">統計月份</label><input class="t" id="st-month" type="month" value="${statMonth}"></div>`;
   return head+statTabs()+`<div style="margin-top:12px">${statView==="mon"?statMonthHTML(all):statView==="day"?statDayHTML(bs):statView==="cust"?statCustHTML(all):statItemHTML(bs)}</div>`}
 function statItemHTML(bs){const agg={};let total=0,up=false,cnt=0;
-  bs.forEach(b=>{itemsReal(b).forEach(i=>{const p=i.price||0,a=agg[i.name]=agg[i.name]||{n:0,sum:0,up:false};a.n++;a.sum+=p;total+=p;cnt++;if(i.up){a.up=true;up=true}})});
+  bs.forEach(b=>{itemsReal(b).forEach(i=>{const p=i.price||0,a=agg[i.name]=agg[i.name]||{n:0,sum:0,up:false};a.n++;a.sum+=p;total+=p;cnt++;if(i.up&&!b.paid){a.up=true;up=true}})});
   const rows=Object.entries(agg).sort((x,y)=>y[1].sum-x[1].sum||y[1].n-x[1].n);
   const pct=s=>total?Math.round(s/total*100)+"%":"－";
   return `<div class="card"><div class="row"><span class="name">${statMonth.replace("-","年")}月銷售額</span><span class="name" style="white-space:nowrap">${money(total)}${up?" 起":""}</span></div><p class="meta">${bs.length} 筆預約（${bs.filter(b=>b.paid).length} 筆已登記實收，其餘為預估），共 ${cnt} 項消費</p></div>
