@@ -1562,19 +1562,47 @@ $("#v-admin").addEventListener("submit",async e=>{const id=e.target.id;if(!id.st
 });
 
 /* ===== 匯出紀錄：下載成 Excel 打得開的 CSV ===== */
-/* ===== 消費統計：某個月已確認且已過的預約，依消費項目算次數與預估金額（價目表價，不是實收） ===== */
-let statMonth=null;
+/* ===== 消費統計：已確認且已過的預約（價目表預估價，不是實收） ===== */
+let statMonth=null,statView="item";
+/* 雲端平常只即時同步最近 90 天的預約，統計要另外讀完整紀錄；近期的異動以即時資料為準 */
+let stAll=null,stAt=0,stBusy=false,stErr=false;
+function loadStat(){if(!CLOUD||stBusy||(stAll&&Date.now()-stAt<5*60e3))return;stBusy=true;stErr=false;
+  fdb.collection("bookings").get().then(q=>{stAll=q.docs.map(d=>({...d.data(),id:d.id}));stAt=Date.now()}).catch(e=>{console.warn("統計資料讀取失敗",e);stErr=true;stAll=null})
+    .then(()=>{stBusy=false;if(view==="admin"&&adminTab==="stat")reAdmin()})}
+function statBookings(){if(!CLOUD)return load();const m=new Map(stAll.map(b=>[b.id,b]));load().forEach(b=>m.set(b.id,b));return [...m.values()]}
+const stBar=(v,mx)=>`<div style="height:6px;border-radius:3px;background:var(--gold);width:${Math.round(v/mx*100)}%;margin-top:4px"></div>`;
+const stSum=bs=>bs.reduce((a,b)=>a+(b.items||[]).reduce((x,i)=>x+(i.price||0),0),0);
+function statTabs(){return `<div class="subtabs">${[["item","項目統計"],["mon","月份比較"],["day","每日走勢"],["cust","客人回購"]].map(([k,n])=>`<button class="chip" data-stv="${k}" aria-pressed="${statView===k}">${n}</button>`).join("")}</div>`}
 function statHTML(){const now=new Date();statMonth=statMonth||ymd(new Date(now.getFullYear(),now.getMonth(),1)).slice(0,7);
-  const bs=load().filter(b=>b.status==="confirmed"&&(b.date||"").slice(0,7)===statMonth&&isPast(b.date,b.time));
-  const agg={};let total=0,up=false,cnt=0;
+  if(!stErr)loadStat();
+  if(CLOUD&&!stAll)return `<h2 class="sec">消費統計</h2>${stErr?`<p class="err">預約紀錄讀取失敗，請檢查網路。 <button class="chip" type="button" data-stretry>重試</button></p>`:`<p class="meta">讀取完整預約紀錄中…</p>`}`;
+  const all=statBookings().filter(b=>b.status==="confirmed"&&isPast(b.date,b.time)),bs=all.filter(b=>(b.date||"").slice(0,7)===statMonth);
+  const head=`<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約。金額是價目表的預估價，不是實收，標示「起」的項目以起價計算；儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
+  <div class="card"><label class="f" for="st-month">統計月份</label><input class="t" id="st-month" type="month" value="${statMonth}"></div>`;
+  return head+statTabs()+`<div style="margin-top:12px">${statView==="mon"?statMonthHTML(all):statView==="day"?statDayHTML(bs):statView==="cust"?statCustHTML(all):statItemHTML(bs)}</div>`}
+function statItemHTML(bs){const agg={};let total=0,up=false,cnt=0;
   bs.forEach(b=>{(b.items||[]).forEach(i=>{const p=i.price||0,a=agg[i.name]=agg[i.name]||{n:0,sum:0,up:false};a.n++;a.sum+=p;total+=p;cnt++;if(i.up){a.up=true;up=true}})});
   const rows=Object.entries(agg).sort((x,y)=>y[1].sum-x[1].sum||y[1].n-x[1].n);
   const pct=s=>total?Math.round(s/total*100)+"%":"－";
-  return `<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約，每個消費項目算一次。金額是價目表的預估價，不是實收；儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
-  <div class="card"><label class="f" for="st-month">統計月份</label><input class="t" id="st-month" type="month" value="${statMonth}"></div>
-  <div class="card"><div class="row"><span class="name">${statMonth.replace("-","年")}月銷售額（預估）</span><span class="name">${money(total)}${up?" 起":""}</span></div><p class="meta">${bs.length} 筆預約，共 ${cnt} 項消費</p></div>
+  return `<div class="card"><div class="row"><span class="name">${statMonth.replace("-","年")}月銷售額</span><span class="name" style="white-space:nowrap">${money(total)}${up?" 起":""}</span></div><p class="meta">預估金額，${bs.length} 筆預約，共 ${cnt} 項消費</p></div>
   ${rows.length?`<table class="htab"><thead><tr><th scope="col">消費項目</th><th scope="col">次數</th><th scope="col">預估金額</th><th scope="col">占比</th></tr></thead><tbody>${rows.map(([name,a])=>`<tr><td>${esc(name)}</td><td>${a.n}</td><td>${money(a.sum)}${a.up?" 起":""}</td><td>${pct(a.sum)}</td></tr>`).join("")}</tbody></table>`:`<p class="meta">這個月還沒有已確認的消費紀錄。</p>`}`}
+function statMonthHTML(all){const [y,m]=statMonth.split("-").map(Number),rows=[];
+  for(let k=11;k>=0;k--){const key=ymd(new Date(y,m-1-k,1)).slice(0,7),bs=all.filter(b=>(b.date||"").slice(0,7)===key);rows.push({key,c:bs.length,sum:stSum(bs)})}
+  const mx=Math.max(1,...rows.map(r=>r.sum));
+  return `<p class="sec-note">最近 12 個月，到所選月份為止。橫條長度依金額比例。</p>
+  <table class="htab"><thead><tr><th scope="col">月份</th><th scope="col">預約</th><th scope="col">預估金額</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${r.key.replace("-","/")}</td><td>${r.c}</td><td>${money(r.sum)}${stBar(r.sum,mx)}</td></tr>`).join("")}</tbody></table>`}
+function statDayHTML(bs){const by={};bs.forEach(b=>{const a=by[b.date]=by[b.date]||{c:0,sum:0};a.c++;a.sum+=stSum([b])});
+  const days=Object.keys(by).sort(),tot=stSum(bs),mx=Math.max(1,...days.map(d=>by[d].sum));
+  return `<p class="sec-note">${statMonth.replace("-","年")}月每天的預約數與預估金額，只列有預約的日子。</p>
+  ${days.length?`<table class="htab"><thead><tr><th scope="col">日期</th><th scope="col">預約</th><th scope="col">預估金額</th></tr></thead><tbody>${days.map(d=>`<tr><td>${d.slice(5).replace("-","/")}</td><td>${by[d].c}</td><td>${money(by[d].sum)}${stBar(by[d].sum,mx)}</td></tr>`).join("")}</tbody></table><p class="meta">有預約的日子平均 ${money(Math.round(tot/days.length))}</p>`:`<p class="meta">這個月還沒有已確認的預約。</p>`}`}
+function statCustHTML(all){const by={};all.forEach(b=>{const p=b.phone||"";if(!p)return;const c=by[p]=by[p]||{name:b.name,n:0,sum:0,first:b.date};c.n++;c.sum+=stSum([b]);if(b.date<c.first)c.first=b.date;if(b.name)c.name=b.name});
+  const list=Object.values(by),repeat=list.filter(c=>c.n>=2).length,newIn=list.filter(c=>(c.first||"").slice(0,7)===statMonth).length;
+  const avg=all.length?Math.round(stSum(all)/all.length):0,top=list.slice().sort((a,b)=>b.n-a.n||b.sum-a.sum).slice(0,10);
+  return `<p class="sec-note">以全部已過的預約計算（不分月份），客人用電話號碼分辨。</p>
+  <table class="htab"><tbody>${[["客人總數",list.length+" 位"],["回頭客（2 次以上）",repeat+" 位"+(list.length?`（${Math.round(repeat/list.length*100)}%）`:"")],[statMonth.replace("-","年")+"月新客",newIn+" 位"],["平均每次消費（預估）",money(avg)]].map(x=>`<tr><th scope="row">${x[0]}</th><td>${x[1]}</td></tr>`).join("")}</tbody></table>
+  ${top.length?`<table class="htab"><thead><tr><th scope="col">客人</th><th scope="col">次數</th><th scope="col">預估總額</th></tr></thead><tbody>${top.map(c=>`<tr><td>${esc(c.name||"")}</td><td>${c.n}</td><td>${money(c.sum)}</td></tr>`).join("")}</tbody></table><p class="meta">只列前 10 位，依次數排序。</p>`:`<p class="meta">還沒有已過的預約。</p>`}`}
 $("#v-admin").addEventListener("change",e=>{if(e.target.id==="st-month"&&e.target.value){statMonth=e.target.value;reAdmin()}});
+$("#v-admin").addEventListener("click",e=>{const t=e.target.closest("[data-stv],[data-stretry]");if(!t)return;if(t.dataset.stv)statView=t.dataset.stv;else stErr=false;reAdmin()});
 let xFrom=null,xTo=null,xMsg="",xErr="",xBusy=false;
 function exportHTML(){const now=new Date();xFrom=xFrom||ymd(new Date(now.getFullYear(),now.getMonth(),1));xTo=xTo||ymd(now);
   return `<h2 class="sec">匯出紀錄</h2><p class="sec-note">所有預約（包括取消的）和儲值、扣款紀錄都會一直保存在雲端。選日期範圍後下載，用 Excel 或 Google 試算表就能打開備查。</p>
