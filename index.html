@@ -335,6 +335,10 @@ async function changeStatus(b,st){const t=new Date().toISOString(),extra=st==="c
   await fdb.collection("bookings").doc(b.id).update({status:st,[st+"At"]:t,...extra});
   try{await fdb.collection("avail").doc(b.id).update({status:st})}catch(er){console.warn("空檔同步失敗",er)}
   api("status",{id:b.id}).then(r=>{if(r.sent)flashMsg("已用 LINE 通知客人。")}).catch(er=>console.warn("LINE 通知失敗",er))}
+/* 結帳登記：服務完成後店家填實收金額和付款方式，只寫 paid 欄位，不動預約狀態 */
+async function saveCheckout(b,amount,pay){const paid={amount,pay,at:new Date().toISOString()};
+  if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){x.paid=paid;save(l)}return}
+  await fdb.collection("bookings").doc(b.id).update({paid})}
 /* 店家把預約改給另一位設計師 */
 async function changeDesigner(b,did){const v={designer:did,designerName:dName(did)};
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
@@ -851,7 +855,7 @@ function renderAdmin(){
 let adminPhone=null,adminRedeem=false,adminFlash="";
 let adminTab="cal",calMonth=0,calDay=ymd(new Date()),adminAct=null,phoneMsg="",phoneErr="",calD="" /* 行事曆只看某位設計師 */,calBlk="" /* 關閉時段：空白=全店 */,adminDz=null;
 const ST={pending:["待確認","past"],booked:["待確認","past"],confirmed:["已確認","on"],cancelled:["已取消","off"],declined:["已婉拒","off"]};
-let adminDur=null,adminRec=null;
+let adminDur=null,adminRec=null,adminChk=null;
 const selfTxt=x=>[x.permDate||x.permAmt?`上次燙 ${x.permDate||""}${x.permAmt?" "+money(x.permAmt):""}`:"",x.dyeDate||x.dyeAmt?`上次染 ${x.dyeDate||""}${x.dyeAmt?" "+money(x.dyeAmt):""}`:""].filter(Boolean).join("；");
 const DUR_OPTS=[30,60,90,120,150,180,210,240,270,300,360];
 const durSel=(id,v,auto)=>`<select class="t" id="${id}">${auto?`<option value="">${auto}</option>`:""}${[...new Set([...DUR_OPTS,...(v&&!auto?[v]:[])])].sort((a,b)=>a-b).map(m=>`<option value="${m}" ${m===v&&!auto?"selected":""}>${durText(m)}</option>`).join("")}</select>`;
@@ -882,6 +886,7 @@ function calHTML(){
     <p class="meta">${b.phone}・${b.source==="phone"?"電話預約":"線上預約"}・代碼 ${b.code}${b.source!=="phone"?(b.lineUid?"・LINE 已綁定":"・未綁 LINE"):""}</p>
     <p class="meta">${b.items.map(i=>esc(i.name)).join("、")||"未指定項目"}${b.note?`・${esc(b.note)}`:""}</p>
     <p class="meta">鎖定 ${durText(dur)}${act?` <button class="chip" data-adur="${k}">調整時間</button>`:""}${b.status!=="cancelled"&&b.status!=="declined"?` <button class="chip" data-arec="${k}">填燙染紀錄</button>`:""}</p>
+    ${b.status==="confirmed"&&isPast(b.date,b.time)?`<p class="meta">${b.paid?`<b style="color:var(--ok)">實收 ${money(b.paid.amount)}</b>・${payName(b.paid.pay)}　`:`尚未登記實收（預估 ${money(estOf(b))}）　`}<button class="chip" data-achk="${k}">${b.paid?"修改實收":"登記實收"}</button></p>`:""}
     ${b.self?`<p class="meta" style="color:var(--gold)">客人自填：${esc(selfTxt(b.self))}</p>`:""}
     ${isActive(b)&&b.phone?`<div class="hist" data-hist-box="${k}">${histHTML(b)}</div>`:""}
     ${adminDur===k?`<div class="confirm">這筆預約要鎖住多久？${durSel("adur-sel",dur)}<div class="actions"><button class="btn" data-adur-save="${k}">儲存</button><button class="btn ghost" data-adur-no>取消</button></div></div>`:""}
@@ -890,6 +895,10 @@ function calHTML(){
       <div class="two"><div><label class="f" for="r-pamt">燙髮金額</label><input class="t" id="r-pamt" type="number" inputmode="numeric" min="0"></div><div><label class="f" for="r-damt">染髮金額</label><input class="t" id="r-damt" type="number" inputmode="numeric" min="0"></div></div>
       <label class="f" for="r-note">備註（選填）</label><input class="t" id="r-note" placeholder="例：染膏 7/0、冷燙 25 分">
       <div class="actions"><button class="btn" type="submit">儲存紀錄</button><button class="btn ghost" type="button" data-arec-no>取消</button></div></form>`:""}
+    ${adminChk===k?`<form id="c-chk" data-key="${k}" class="confirm" novalidate><b>結帳登記</b>（以實收為準，價目表預估 ${money(estOf(b))}）
+      <label class="f" for="k-amt">實收金額</label><input class="t" id="k-amt" type="number" inputmode="numeric" min="0" value="${b.paid?b.paid.amount:estOf(b)}" required>
+      <label class="f" for="k-pay">付款方式</label><select class="t" id="k-pay">${PAYS.map(([id,n])=>`<option value="${id}" ${id===((b.paid&&b.paid.pay)||b.pay||"cash")?"selected":""}>${n}</option>`).join("")}</select>
+      <div class="actions"><button class="btn" type="submit">儲存</button><button class="btn ghost" type="button" data-achk-no>取消</button></div></form>`:""}
     ${act?(adminAct&&adminAct.key===k?`<div class="confirm">${adminAct.type==="decline"?"確定婉拒這筆預約？":"確定取消這筆預約？"}時段會重新開放。<div class="actions"><button class="btn danger" data-ayes="${bkey(b)}">確定</button><button class="btn ghost" data-ano>先不要</button></div></div>`
       :`<div class="actions">${b.status!=="confirmed"?`<button class="btn" data-aconfirm="${bkey(b)}">確認預約</button><button class="btn ghost" data-adecline="${bkey(b)}">婉拒</button>`:`<button class="btn ghost" data-acancel="${bkey(b)}">取消預約</button>`}</div>`):""}
     </div>`}).join(""):`<p class="sec-note">這天還沒有預約。</p>`}</div>
@@ -1085,6 +1094,8 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.histRetry){delete hist[t.dataset.histRetry];patchHist();return}
   if(t.dataset.arec){adminRec=adminRec===t.dataset.arec?null:t.dataset.arec;adminDur=null;re();return}
   if(t.dataset.arecNo!==undefined){adminRec=null;re();return}
+  if(t.dataset.achk){adminChk=adminChk===t.dataset.achk?null:t.dataset.achk;adminDur=adminRec=null;re();return}
+  if(t.dataset.achkNo!==undefined){adminChk=null;re();return}
   if(t.dataset.paytoggle){const id=t.dataset.paytoggle,a=SHOP.pay;
     if(a.includes(id)){if(a.length===1){const er=$("#pay-err");er.textContent="至少要保留一種付款方式。";er.hidden=false;return}a.splice(a.indexOf(id),1)}else a.push(id);
     SHOP.pay=PAYS.map(p=>p[0]).filter(x=>a.includes(x));saveSettings();renderAdmin();return}
@@ -1538,6 +1549,12 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
 $("#v-admin").addEventListener("submit",async e=>{const id=e.target.id;if(!id.startsWith("c-"))return;e.preventDefault();
   const fail=m=>keepFormC(()=>{cErr=m;cBusy=false;renderAdmin()});
   if(id==="c-q"){cQ=$("#cq").value;reC();return}
+  if(id==="c-chk"){const b=load().find(x=>bkey(x)===e.target.dataset.key);if(!b)return;
+    if(!$("#k-amt").value)return flashMsg("請填實收金額。");
+    const amt=Math.max(0,Math.round(+$("#k-amt").value||0)),pay=$("#k-pay").value;
+    const btn=e.target.querySelector("[type=submit]");btn.disabled=true;btn.textContent="儲存中…";
+    saveCheckout(b,amt,pay).then(()=>{adminChk=null;flashMsg(`已登記實收 ${money(amt)}。`);renderAdmin()})
+      .catch(er=>{console.warn(er);btn.disabled=false;btn.textContent="儲存";flashMsg("儲存失敗，請檢查網路。")});return}
   if(id==="c-rec"){const b=load().find(x=>bkey(x)===e.target.dataset.key);if(!b)return;
     const date=$("#r-date").value,n=s=>Math.max(0,Math.round(+$(s).value||0)),permAmt=n("#r-pamt"),dyeAmt=n("#r-damt"),note=$("#r-note").value.trim().slice(0,200);
     if(!date)return flashMsg("請選擇日期。");if(!permAmt&&!dyeAmt)return flashMsg("請填燙髮或染髮金額。");
@@ -1573,43 +1590,50 @@ function loadStat(){if(!CLOUD||stBusy||(stAll&&Date.now()-stAt<5*60e3))return;st
     .then(()=>{stBusy=false;if(view==="admin"&&adminTab==="stat")reAdmin()})}
 function statBookings(){if(!CLOUD)return load();const m=new Map(stAll.map(b=>[b.id,b]));load().forEach(b=>m.set(b.id,b));return [...m.values()]}
 const stBar=(v,mx)=>`<div style="height:6px;border-radius:3px;background:var(--gold);width:${Math.round(v/mx*100)}%;margin-top:4px"></div>`;
-const stSum=bs=>bs.reduce((a,b)=>a+(b.items||[]).reduce((x,i)=>x+(i.price||0),0),0);
+const estOf=b=>(b.items||[]).reduce((a,i)=>a+(i.price||0),0);
+const realOf=b=>b.paid?Math.round(+b.paid.amount||0):estOf(b);
+/* 登記了實收的預約，項目金額依價目表比例分攤（最後一項吸收四捨五入的差額）；沒登記的照預估價 */
+function itemsReal(b){const its=b.items||[],r=realOf(b);if(!b.paid)return its;
+  if(!its.length)return [{name:"未指定項目",price:r}];
+  const e=estOf(b);if(!e)return its.map((i,k)=>({...i,price:k?0:r}));
+  const out=its.map(i=>({...i,price:Math.round((i.price||0)*r/e)}));out[out.length-1].price+=r-out.reduce((a,i)=>a+i.price,0);return out}
+const stSum=bs=>bs.reduce((a,b)=>a+realOf(b),0);
 function statTabs(){return `<div class="subtabs">${[["item","項目統計"],["mon","月份比較"],["day","每日走勢"],["cust","客人回購"]].map(([k,n])=>`<button class="chip" data-stv="${k}" aria-pressed="${statView===k}">${n}</button>`).join("")}</div>`}
 function statHTML(){const now=new Date();statMonth=statMonth||ymd(new Date(now.getFullYear(),now.getMonth(),1)).slice(0,7);
   if(!stErr)loadStat();
   if(CLOUD&&!stAll)return `<h2 class="sec">消費統計</h2>${stErr?`<p class="err">預約紀錄讀取失敗，請檢查網路。 <button class="chip" type="button" data-stretry>重試</button></p>`:`<p class="meta">讀取完整預約紀錄中…</p>`}`;
   const all=statBookings().filter(b=>b.status==="confirmed"&&isPast(b.date,b.time)),bs=all.filter(b=>(b.date||"").slice(0,7)===statMonth);
-  const head=`<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約。金額是價目表的預估價，不是實收，標示「起」的項目以起價計算；儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
+  const head=`<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約。有登記實收的預約以實收計，沒登記的仍是價目表預估價（標示「起」的以起價計）。登記實收的預約，項目金額依價目表比例分攤。儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
   <div class="card"><label class="f" for="st-month">統計月份</label><input class="t" id="st-month" type="month" value="${statMonth}"></div>`;
   return head+statTabs()+`<div style="margin-top:12px">${statView==="mon"?statMonthHTML(all):statView==="day"?statDayHTML(bs):statView==="cust"?statCustHTML(all):statItemHTML(bs)}</div>`}
 function statItemHTML(bs){const agg={};let total=0,up=false,cnt=0;
-  bs.forEach(b=>{(b.items||[]).forEach(i=>{const p=i.price||0,a=agg[i.name]=agg[i.name]||{n:0,sum:0,up:false};a.n++;a.sum+=p;total+=p;cnt++;if(i.up){a.up=true;up=true}})});
+  bs.forEach(b=>{itemsReal(b).forEach(i=>{const p=i.price||0,a=agg[i.name]=agg[i.name]||{n:0,sum:0,up:false};a.n++;a.sum+=p;total+=p;cnt++;if(i.up){a.up=true;up=true}})});
   const rows=Object.entries(agg).sort((x,y)=>y[1].sum-x[1].sum||y[1].n-x[1].n);
   const pct=s=>total?Math.round(s/total*100)+"%":"－";
-  return `<div class="card"><div class="row"><span class="name">${statMonth.replace("-","年")}月銷售額</span><span class="name" style="white-space:nowrap">${money(total)}${up?" 起":""}</span></div><p class="meta">預估金額，${bs.length} 筆預約，共 ${cnt} 項消費</p></div>
-  ${rows.length?`<table class="htab"><thead><tr><th scope="col">消費項目</th><th scope="col">次數</th><th scope="col">預估金額</th><th scope="col">占比</th></tr></thead><tbody>${rows.map(([name,a])=>`<tr><td>${esc(name)}</td><td>${a.n}</td><td>${money(a.sum)}${a.up?" 起":""}</td><td>${pct(a.sum)}</td></tr>`).join("")}</tbody></table>`:`<p class="meta">這個月還沒有已確認的消費紀錄。</p>`}`}
+  return `<div class="card"><div class="row"><span class="name">${statMonth.replace("-","年")}月銷售額</span><span class="name" style="white-space:nowrap">${money(total)}${up?" 起":""}</span></div><p class="meta">${bs.length} 筆預約（${bs.filter(b=>b.paid).length} 筆已登記實收，其餘為預估），共 ${cnt} 項消費</p></div>
+  ${rows.length?`<table class="htab"><thead><tr><th scope="col">消費項目</th><th scope="col">次數</th><th scope="col">金額</th><th scope="col">占比</th></tr></thead><tbody>${rows.map(([name,a])=>`<tr><td>${esc(name)}</td><td>${a.n}</td><td>${money(a.sum)}${a.up?" 起":""}</td><td>${pct(a.sum)}</td></tr>`).join("")}</tbody></table>`:`<p class="meta">這個月還沒有已確認的消費紀錄。</p>`}`}
 function statMonthHTML(all){const [y,m]=statMonth.split("-").map(Number),rows=[];
   for(let k=11;k>=0;k--){const key=ymd(new Date(y,m-1-k,1)).slice(0,7),bs=all.filter(b=>(b.date||"").slice(0,7)===key),it=new Map();
-    bs.forEach(b=>(b.items||[]).forEach(i=>{const a=it.get(i.name)||{n:0,sum:0};a.n++;a.sum+=i.price||0;it.set(i.name,a)}));rows.push({key,it,n:bs.length,sum:stSum(bs)})}
+    bs.forEach(b=>itemsReal(b).forEach(i=>{const a=it.get(i.name)||{n:0,sum:0};a.n++;a.sum+=i.price||0;it.set(i.name,a)}));rows.push({key,it,n:bs.length,sum:stSum(bs)})}
   const none={n:0,sum:0},tot=new Map();rows.forEach(r=>r.it.forEach((a,name)=>tot.set(name,(tot.get(name)||0)+a.sum)));
   const names=[...tot.keys()].sort((p,q)=>tot.get(q)-tot.get(p));if(!tot.has(statItem))statItem="";
   const show=rows.map(r=>({key:r.key,...(statItem?r.it.get(statItem)||none:{n:r.n,sum:r.sum})})),mx=Math.max(1,...show.map(r=>r.sum));
   const near=rows.slice(-3),cur=names.filter(name=>near.some(r=>r.it.has(name)));
   return `<p class="sec-note">最近 12 個月，到所選月份為止。橫條長度依金額比例。</p>
   <label class="f" for="st-item">比較項目</label><select class="t" id="st-item"><option value="">全部項目</option>${names.map(name=>`<option value="${esc(name)}" ${name===statItem?"selected":""}>${esc(name)}</option>`).join("")}</select>
-  <table class="htab"><thead><tr><th scope="col">月份</th><th scope="col">${statItem?"次數":"預約"}</th><th scope="col">預估金額</th></tr></thead><tbody>${show.map(r=>`<tr><td>${r.key.replace("-","/")}</td><td>${r.n}</td><td>${money(r.sum)}${stBar(r.sum,mx)}</td></tr>`).join("")}</tbody></table>
+  <table class="htab"><thead><tr><th scope="col">月份</th><th scope="col">${statItem?"次數":"預約"}</th><th scope="col">金額</th></tr></thead><tbody>${show.map(r=>`<tr><td>${r.key.replace("-","/")}</td><td>${r.n}</td><td>${money(r.sum)}${stBar(r.sum,mx)}</td></tr>`).join("")}</tbody></table>
   ${cur.length?`<h2 class="sec" style="font-size:17px">各項目近 3 個月</h2>
   <table class="htab st3"><thead><tr><th scope="col">消費項目</th>${near.map(r=>`<th scope="col">${+r.key.slice(5)}月</th>`).join("")}</tr></thead><tbody>${cur.map(name=>`<tr><td>${esc(name)}</td>${near.map(r=>{const a=r.it.get(name);return `<td>${a?`${a.n} 次<small>${money(a.sum)}</small>`:"－"}</td>`}).join("")}</tr>`).join("")}</tbody></table>`:""}`}
 function statDayHTML(bs){const by={};bs.forEach(b=>{const a=by[b.date]=by[b.date]||{c:0,sum:0};a.c++;a.sum+=stSum([b])});
   const days=Object.keys(by).sort(),tot=stSum(bs),mx=Math.max(1,...days.map(d=>by[d].sum));
-  return `<p class="sec-note">${statMonth.replace("-","年")}月每天的預約數與預估金額，只列有預約的日子。</p>
-  ${days.length?`<table class="htab"><thead><tr><th scope="col">日期</th><th scope="col">預約</th><th scope="col">預估金額</th></tr></thead><tbody>${days.map(d=>`<tr><td>${d.slice(5).replace("-","/")}</td><td>${by[d].c}</td><td>${money(by[d].sum)}${stBar(by[d].sum,mx)}</td></tr>`).join("")}</tbody></table><p class="meta">有預約的日子平均 ${money(Math.round(tot/days.length))}</p>`:`<p class="meta">這個月還沒有已確認的預約。</p>`}`}
+  return `<p class="sec-note">${statMonth.replace("-","年")}月每天的預約數與金額，只列有預約的日子。</p>
+  ${days.length?`<table class="htab"><thead><tr><th scope="col">日期</th><th scope="col">預約</th><th scope="col">金額</th></tr></thead><tbody>${days.map(d=>`<tr><td>${d.slice(5).replace("-","/")}</td><td>${by[d].c}</td><td>${money(by[d].sum)}${stBar(by[d].sum,mx)}</td></tr>`).join("")}</tbody></table><p class="meta">有預約的日子平均 ${money(Math.round(tot/days.length))}</p>`:`<p class="meta">這個月還沒有已確認的預約。</p>`}`}
 function statCustHTML(all){const by={};all.forEach(b=>{const p=b.phone||"";if(!p)return;const c=by[p]=by[p]||{name:b.name,n:0,sum:0,first:b.date};c.n++;c.sum+=stSum([b]);if(b.date<c.first)c.first=b.date;if(b.name)c.name=b.name});
   const list=Object.values(by),repeat=list.filter(c=>c.n>=2).length,newIn=list.filter(c=>(c.first||"").slice(0,7)===statMonth).length;
   const avg=all.length?Math.round(stSum(all)/all.length):0,top=list.slice().sort((a,b)=>b.n-a.n||b.sum-a.sum).slice(0,10);
   return `<p class="sec-note">以全部已過的預約計算（不分月份），客人用電話號碼分辨。</p>
-  <table class="htab"><tbody>${[["客人總數",list.length+" 位"],["回頭客（2 次以上）",repeat+" 位"+(list.length?`（${Math.round(repeat/list.length*100)}%）`:"")],[statMonth.replace("-","年")+"月新客",newIn+" 位"],["平均每次消費（預估）",money(avg)]].map(x=>`<tr><th scope="row">${x[0]}</th><td>${x[1]}</td></tr>`).join("")}</tbody></table>
-  ${top.length?`<table class="htab"><thead><tr><th scope="col">客人</th><th scope="col">次數</th><th scope="col">預估總額</th></tr></thead><tbody>${top.map(c=>`<tr><td>${esc(c.name||"")}</td><td>${c.n}</td><td>${money(c.sum)}</td></tr>`).join("")}</tbody></table><p class="meta">只列前 10 位，依次數排序。</p>`:`<p class="meta">還沒有已過的預約。</p>`}`}
+  <table class="htab"><tbody>${[["客人總數",list.length+" 位"],["回頭客（2 次以上）",repeat+" 位"+(list.length?`（${Math.round(repeat/list.length*100)}%）`:"")],[statMonth.replace("-","年")+"月新客",newIn+" 位"],["平均每次消費",money(avg)]].map(x=>`<tr><th scope="row">${x[0]}</th><td>${x[1]}</td></tr>`).join("")}</tbody></table>
+  ${top.length?`<table class="htab"><thead><tr><th scope="col">客人</th><th scope="col">次數</th><th scope="col">總額</th></tr></thead><tbody>${top.map(c=>`<tr><td>${esc(c.name||"")}</td><td>${c.n}</td><td>${money(c.sum)}</td></tr>`).join("")}</tbody></table><p class="meta">只列前 10 位，依次數排序。</p>`:`<p class="meta">還沒有已過的預約。</p>`}`}
 $("#v-admin").addEventListener("change",e=>{if(e.target.id==="st-month"&&e.target.value){statMonth=e.target.value;reAdmin()}if(e.target.id==="st-item"){statItem=e.target.value;reAdmin()}});
 $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("[data-stv],[data-stretry]");if(!t)return;if(t.dataset.stv)statView=t.dataset.stv;else stErr=false;reAdmin()});
 let xFrom=null,xTo=null,xMsg="",xErr="",xBusy=false;
@@ -1625,8 +1649,8 @@ const localDT=iso=>{if(!iso)return "";const d=new Date(iso);return `${ymd(d)} ${
 async function doExport(kind){const from=xFrom,to=xTo,inR=d=>d>=from&&d<=to;let rows,name;
   if(kind==="bookings"){let l;if(CLOUD){const q=await fdb.collection("bookings").where("date",">=",from).where("date","<=",to).get();l=q.docs.map(d=>d.data())}else l=load().filter(b=>inR(b.date));
     l.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
-    rows=[["日期","時間","設計師","姓名","手機","服務項目","預估金額","付款方式","狀態","來源","預約代碼","備註","建立時間","確認時間","取消時間","客人自填燙染"],
-      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),DS().length?(dName(dOf(b))||b.designerName||""):"",b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):""])];name="Bookings"}
+    rows=[["日期","時間","設計師","姓名","手機","服務項目","預估金額","付款方式","狀態","來源","預約代碼","備註","建立時間","確認時間","取消時間","客人自填燙染","實收金額","實收付款方式"],
+      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),DS().length?(dName(dOf(b))||b.designerName||""):"",b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):"",b.paid?b.paid.amount:"",b.paid?payName(b.paid.pay):""])];name="Bookings"}
   else if(kind==="wallet"){const ws=await findWallets(null,true);rows=[["時間","會員","手機","類型","金額","贈品","異動後餘額","實收金額","付款方式","說明","經手人"]];const all=[];
     for(const w of ws){const logs=await getLogs(w.tk);logs.forEach(x=>{if(inR(ymd(new Date(x.t))))all.push([x.t,w,x])})}
     all.sort((a,b)=>a[0].localeCompare(b[0]));
