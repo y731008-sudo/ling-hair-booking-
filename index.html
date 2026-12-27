@@ -985,17 +985,18 @@ async function loadNotify(){try{const [q,c]=await Promise.all([fdb.collection("n
   if(!nfCode){const n=nfNewCode();await fdb.collection("secure").doc("notify").set({bindCode:n,updatedAt:new Date().toISOString()});nfCode=n}}
   catch(e){console.warn(e);nfList=[];nfErr="通知對象讀取失敗，請確認安全規則已更新。"}}
 function notifyHTML(){if(!isOwner())return "";
-  const head=`<h2 class="sec">預約通知對象</h2><p class="sec-note">有新預約或客人取消時，LINE 官方帳號會傳通知給這些人。要加人：請對方先加「伶髮藝」LINE 好友，再把下面這句話傳給官方帳號。</p>`;
+  const head=`<h2 class="sec">預約通知對象</h2><p class="sec-note">有新預約或客人取消時，LINE 官方帳號會傳通知給這些人。要加人：請對方先加「伶髮藝」LINE 好友，再把下面這句話傳給官方帳號。</p><p class="sec-note">「每晚來客名單」晚上 10:30 左右傳，店主固定會收，其他人由你選。名單有客人姓名、項目和金額，收到的人也能標記未到、改實收金額。</p>`;
   if(nfList===null){nfList=false;loadNotify().then(()=>{if(view==="admin"&&adminTab==="set")reAdmin()})}
   if(!nfList)return head+`<p class="sec-note">讀取中…</p>`;
   return head+`${nfCode?`<div class="card"><p style="margin:0">綁定管理員 <b style="font-size:20px;letter-spacing:2px">${esc(nfCode)}</b></p>
     <p class="meta" style="margin:6px 0 0">暗號只給要收通知的人。如果外流，按「換暗號」舊暗號就失效，已經綁定的人不受影響。</p>
     <div class="actions"><button class="chip" data-nfcopy>複製這句話</button><button class="chip" data-nfnew>換暗號</button></div></div>`:""}
-  <div class="list" style="margin-top:12px"><div class="card"><div class="row"><span class="name" style="font-size:16px">店主</span><span class="status on">固定收通知</span></div></div>
+  <div class="list" style="margin-top:12px"><div class="card"><div class="row"><span class="name" style="font-size:16px">店主</span><span class="status on">固定收通知和每晚名單</span></div></div>
   ${nfList.map(a=>`<div class="card"><div class="row"><span class="name" style="font-size:16px;word-break:break-all">${esc(a.lineName||"（沒有 LINE 名稱）")}</span>
     <span style="display:flex;gap:6px;flex-shrink:0"><button class="chip" data-nftoggle="${esc(a.uid)}" aria-pressed="${a.on!==false}">${a.on!==false?"✓ 通知中":"已暫停"}</button><button class="chip" data-nfrm="${esc(a.uid)}">移除</button></span></div>
     ${a.createdAt?`<p class="meta" style="margin:4px 0 0">${fmtT(a.createdAt)} 綁定</p>`:""}
     ${DS().length>1?`<label class="f" style="margin-top:6px">收哪些預約的通知</label><select class="t" data-nfonly="${esc(a.uid)}"><option value="">全部預約</option>${DS().map(x=>`<option value="${esc(x.id)}" ${a.only===x.id?"selected":""}>只收 ${esc(x.name)} 的預約</option>`).join("")}</select>`:""}
+    <div class="row" style="margin-top:8px"><span class="meta">每晚來客名單${a.on===false?"（暫停中，不會收到）":a.nightly===true&&DS().length>1&&a.only?`（只有 ${esc(dName(a.only))} 的客人）`:""}</span><button class="chip" data-nfnight="${esc(a.uid)}" aria-pressed="${a.nightly===true}">${a.nightly===true?"✓ 會收到":"不收"}</button></div>
     ${nfRm===a.uid?`<div class="confirm">確定移除 ${esc(a.lineName||"這位")} 嗎？之後不會再收到預約通知，要恢復得重新傳暗號。<div class="actions"><button class="btn danger" data-nfrm-yes="${esc(a.uid)}">確定移除</button><button class="btn ghost" data-nfrm-no>先不要</button></div></div>`:""}</div>`).join("")}</div>
   ${nfErr?`<p class="err">${nfErr}</p>`:""}${nfMsg?`<p class="meta" style="color:var(--ok)">${nfMsg}</p>`:""}
   ${DS().length>1?`<p class="fine">設計師只想收自己的預約：讓他用自己的 LINE 傳暗號綁定，再把上面改成「只收 ○○ 的預約」。店主固定收全部。</p>`:""}<p class="fine">對方傳暗號後，按「店家設定」重新整理就會出現。每多一位收通知的人，每則通知就多用一則 LINE 官方帳號的免費訊息額度。</p>`}
@@ -1073,6 +1074,8 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.nfnew!==undefined){const c=nfNewCode();t.disabled=true;fdb.collection("secure").doc("notify").set({bindCode:c,updatedAt:new Date().toISOString()}).then(()=>{nfCode=c;nfMsg="已換新暗號，舊暗號不能再用了。";nfErr=""}).catch(er=>{console.warn(er);nfErr="換暗號失敗，請檢查網路。";nfMsg=""}).finally(re);return}
   if(t.dataset.nftoggle){const a=(nfList||[]).find(x=>x.uid===t.dataset.nftoggle);if(!a)return;const on=a.on===false;t.disabled=true;
     fdb.collection("notifyAdmins").doc(a.uid).update({on}).then(()=>{a.on=on;nfMsg=on?"已恢復通知。":"已暫停通知。";nfErr=""}).catch(er=>{console.warn(er);nfErr="更新失敗，請檢查網路。";nfMsg=""}).finally(re);return}
+  if(t.dataset.nfnight){const a=(nfList||[]).find(x=>x.uid===t.dataset.nfnight);if(!a)return;const v=a.nightly!==true;t.disabled=true;
+    fdb.collection("notifyAdmins").doc(a.uid).update({nightly:v}).then(()=>{a.nightly=v;nfMsg=v?`${a.lineName||"這位"}之後會收到每晚來客名單。`:`${a.lineName||"這位"}不會再收到每晚來客名單。`;nfErr=""}).catch(er=>{console.warn(er);nfErr="更新失敗，請檢查網路。";nfMsg=""}).finally(re);return}
   if(t.dataset.nfrm){nfRm=t.dataset.nfrm;nfMsg=nfErr="";re();return}
   if(t.dataset.nfrmNo!==undefined){nfRm=null;re();return}
   if(t.dataset.nfrmYes){const id=t.dataset.nfrmYes;t.disabled=true;
