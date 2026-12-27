@@ -143,6 +143,14 @@ select.t{width:100%;font:inherit;font-size:21px;padding:10px 12px;border:1px sol
 .qrbox img{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated}
 .hist{margin-top:12px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--gold) 12%,transparent);font-size:16px}
 .hist .meta{margin:2px 0 0;font-size:16px}
+.htab{width:100%;border-collapse:collapse;margin:8px 0;font-size:15px;line-height:1.4;background:var(--card)}
+.htab th,.htab td{border:1px solid var(--line);padding:7px 6px;text-align:left;vertical-align:top}
+.htab th{font-weight:700;white-space:nowrap;background:color-mix(in srgb,var(--gold) 22%,transparent)}
+.htab td:nth-child(-n+2){white-space:nowrap}
+.htab td:nth-child(3){overflow-wrap:anywhere}
+.htab th:last-child,.htab td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.htab td small{display:block;color:var(--ink-2);font-size:13px}
+.htab.sum th,.htab.sum td{text-align:center;width:33.3%;white-space:nowrap}
 .log{list-style:none;margin:0;padding:0}
 .log li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px dashed var(--line);font-size:16px}
 .log li:last-child{border-bottom:0}
@@ -1407,16 +1415,16 @@ function patchHist(){if(view!=="admin"||adminTab!=="cal")return;const l=load();
 function histHTML(b){const k=bkey(b),open=histOpen===k;ensureHist(b.phone,open);const h=hist[b.phone];
   if(!h.ready)return `<b>消費紀錄</b><p class="meta">讀取中…</p>`;
   const past=h.bookings.filter(x=>bkey(x)!==k&&x.status==="confirmed"&&isPast(x.date,x.time)),day=iso=>ymd(new Date(iso));
-  const rows=[...past.map(x=>({d:x.date,s:x.date+x.time,tag:"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",r:x.total?`預估 ${money(x.total)}${x.up?" 起":""}`:""})),
-    ...h.logs.filter(x=>x.type!=="open"&&x.type!=="edit").map(x=>({d:day(x.t),s:day(x.t)+fmtDT(x.t).slice(-5),tag:WT[x.type]||x.type,txt:x.note||"",
-      r:[x.amount?`${x.amount>0?"+":"−"}${money(Math.abs(x.amount))}`:"",...(x.gifts||[]).map(g=>`${g.name} ${g.n>0?"＋":"−"}${Math.abs(g.n)}`)].filter(Boolean).join("、")})),
-    ...h.visits.map(x=>({d:x.date,s:x.date,tag:"燙染",txt:[x.permAmt?`燙 ${money(x.permAmt)}`:"",x.dyeAmt?`染 ${money(x.dyeAmt)}`:"",x.note||""].filter(Boolean).join("・"),r:x.amount?money(x.amount):""}))].sort((a,c)=>c.s.localeCompare(a.s));
+  const rows=[...past.map(x=>({d:x.date,s:x.date+x.time,tag:"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",pre:x.total?"預估":"",r:x.total?money(x.total)+(x.up?" 起":""):""})),
+    ...h.logs.filter(x=>x.type!=="open"&&x.type!=="edit").map(x=>({d:day(x.t),s:day(x.t)+fmtDT(x.t).slice(-5),tag:WT[x.type]||x.type,
+      txt:[x.note||"",...(x.gifts||[]).map(g=>`${g.name} ${g.n>0?"＋":"−"}${Math.abs(g.n)}`)].filter(Boolean).join("\n"),r:x.amount?`${x.amount>0?"+":"−"}${money(Math.abs(x.amount))}`:""})),
+    ...h.visits.map(x=>({d:x.date,s:x.date,tag:"燙染",txt:[x.permAmt?`燙 ${money(x.permAmt)}`:"",x.dyeAmt?`染 ${money(x.dyeAmt)}`:"",x.note||""].filter(Boolean).join("\n"),r:x.amount?money(x.amount):""}))].sort((a,c)=>c.s.localeCompare(a.s));
   const last=past.map(x=>x.date).concat(h.visits.map(x=>x.date),h.logs.filter(x=>x.type==="spend"||x.type==="redeem").map(x=>day(x.t))).sort().pop();
-  const sum=[last?`上次消費 ${last.replace(/-/g,"/")}`:"",past.length?`過去預約 ${past.length} 次`:"",h.wallet?`儲值餘額 ${money(h.wallet.balance||0)}`:""].filter(Boolean).join("・");
+  const sum=[["上次消費",last?last.replace(/-/g,"/"):"－"],["過去預約",h.bad.includes("過去預約")?"－":past.length+" 次"],["儲值餘額",h.bad.includes("儲值紀錄")?"－":h.wallet?money(h.wallet.balance||0):"未開卡"]];
   const more=rows.length>3||(!h.full&&(h.logs.length>=10||h.visits.length>=3)),show=open?rows:rows.slice(0,3);
-  return `<b>消費紀錄</b>${sum?`<p class="meta">${sum}</p>`:""}
+  return `<b>消費紀錄</b>${rows.length||h.wallet?`<table class="htab sum"><thead><tr>${sum.map(x=>`<th scope="col">${x[0]}</th>`).join("")}</tr></thead><tbody><tr>${sum.map(x=>`<td>${x[1]}</td>`).join("")}</tr></tbody></table>`:""}
     ${h.bad.length?`<p class="err">${h.bad.join("、")}讀取失敗。 <button class="chip" type="button" data-hist-retry="${esc(b.phone)}">重試</button></p>`:""}
-    ${rows.length?`<ul class="log">${show.map(x=>`<li><span><b>${esc(x.tag)}</b>　${x.d.replace(/-/g,"/")}${x.txt?`<small>${esc(x.txt)}</small>`:""}</span><span class="r">${esc(x.r)}</span></li>`).join("")}</ul>`:h.bad.length?"":`<p class="meta">還沒有消費紀錄${h.wallet?"":"，可能是新客人"}。</p>`}
+    ${rows.length?`<table class="htab"><thead><tr><th scope="col">日期</th><th scope="col">類型</th><th scope="col">項目</th><th scope="col">金額</th></tr></thead><tbody>${show.map(x=>`<tr><td><small>${x.d.slice(0,4)}</small>${x.d.slice(5).replace("-","/")}</td><td>${esc(x.tag)}</td><td>${esc(x.txt).replace(/\n/g,"<br>")||"－"}</td><td>${x.pre?`<small>${x.pre}</small>`:""}${esc(x.r)||"－"}</td></tr>`).join("")}</tbody></table>`:h.bad.length?"":`<p class="meta">還沒有消費紀錄${h.wallet?"":"，可能是新客人"}。</p>`}
     ${open&&h.busy?`<p class="meta">讀取完整紀錄中…</p>`:""}
     ${more||open?`<button class="chip" type="button" data-hist="${k}" aria-expanded="${open}">${open?"收合":"看全部紀錄"}</button>`:""}`}
 async function delVisit(id,vid){if(!CLOUD){const all=loadC();all[id].visits=all[id].visits.filter(x=>x.vid!==vid);saveC(all);return}
