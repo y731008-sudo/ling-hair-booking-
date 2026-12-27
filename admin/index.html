@@ -1,3 +1,36 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>伶髮藝 店家後台</title>
-<meta http-equiv="refresh" content="0;url=../#admin"><script>location.replace("../#admin")</script>
-<p style="font-family:sans-serif;text-align:center;margin-top:40px"><a href="../#admin">前往店家後台</a></p>
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>伶髮藝 店家後台</title>
+<meta name="theme-color" content="#b88e89">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>body{margin:0;min-height:100vh;display:grid;place-content:center;text-align:center;font:18px/1.7 system-ui,sans-serif;background:#fbf5f3;color:#5a4442}button{font:inherit;font-weight:700;border:0;border-radius:999px;padding:11px 26px;background:#b88e89;color:#fff}</style>
+<p id="msg">後台開啟中…</p>
+<script>
+/* 店家後台 App 的入口。
+   這裡不放後台程式：每次打開都向網站要最新的 ../index.html，再以「後台模式」顯示。
+   所以改版只要改 index.html，已安裝的 App 不用重裝；網址留在 admin/，安裝範圍不會包含客人的預約頁。 */
+(async()=>{
+  try{
+    const r=await fetch("../index.html",{cache:"no-cache"});if(!r.ok)throw new Error(r.status);
+    const src=await r.text();
+    const head=`<base href="../">
+<meta name="theme-color" content="#b88e89">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="伶髮藝後台">
+<link rel="manifest" href="admin/manifest.webmanifest">
+<link rel="icon" href="admin/icon-192.png">
+<link rel="apple-touch-icon" href="admin/apple-touch-icon.png">
+<script>window.ADMIN_APP=true;addEventListener("beforeinstallprompt",e=>{e.preventDefault();window.installEvt=e;dispatchEvent(new Event("can-install"))})<\/script>
+`;
+    window.ADMIN_SRC=src;   /* index.html 用來判斷有沒有新版本 */
+    document.open();document.write(src.replace(/<title>/i,m=>head+m));document.close();
+  }catch(e){
+    console.warn(e);
+    document.getElementById("msg").innerHTML='連不上網路，請檢查網路後再試一次。<br><br><button onclick="location.reload()">重新整理</button>';
+  }
+})();
+</script>
