@@ -141,6 +141,8 @@ select.t{width:100%;font:inherit;font-size:21px;padding:10px 12px;border:1px sol
 .gl span{font-size:17px;border:1px solid color-mix(in srgb,var(--gold) 60%,transparent);color:var(--gold-soft);border-radius:999px;padding:2px 10px}
 .qrbox{width:190px;margin:12px auto 6px;background:#fff;padding:6px;border-radius:10px}
 .qrbox img{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated}
+.hist{margin-top:12px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--gold) 12%,transparent);font-size:16px}
+.hist .meta{margin:2px 0 0;font-size:16px}
 .log{list-style:none;margin:0;padding:0}
 .log li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px dashed var(--line);font-size:16px}
 .log li:last-child{border-bottom:0}
@@ -339,7 +341,7 @@ function startCloud(){if(!CLOUD)return;let unsub=null;
   let lineStarted=false;
   fdb.collection("config").doc("shop").onSnapshot(d=>{if(d.exists)applySettings(d.data());refresh();if(!lineStarted){lineStarted=true;initLine()}},e=>{console.warn(e);if(!lineStarted){lineStarted=true;initLine()}});
   fdb.collection("config").doc("menu").onSnapshot(d=>{menuState=d.exists;if(d.exists)applyMenu(d.data());else seedMenu();if(view==="menu"||view==="book")refresh();renderMenu();updateBar()},e=>console.warn(e));
-  fauth.onAuthStateChanged(async u=>{if(unsub)unsub();isAdmin=false;seenIds=null;
+  fauth.onAuthStateChanged(async u=>{if(unsub)unsub();isAdmin=false;seenIds=null;hist={};
     if(u){try{await fdb.collection("bookings").limit(1).get();isAdmin=true;seedMenu()}catch(e){isAdmin=false;adminLoginErr="這個帳號沒有店家權限。";fauth.signOut()}}
     const since=ymd(new Date(Date.now()-90*864e5));
     unsub=fdb.collection(isAdmin?"bookings":"avail").where("date",">=",since).onSnapshot(q=>{CACHE=q.docs.map(d=>({...d.data(),id:d.id}));if(isAdmin)checkNewBookings(CACHE);refresh()},e=>console.warn(e));
@@ -870,6 +872,7 @@ function calHTML(){
     <p class="meta">${b.items.map(i=>esc(i.name)).join("、")||"未指定項目"}${b.note?`・${esc(b.note)}`:""}</p>
     <p class="meta">鎖定 ${durText(dur)}${act?` <button class="chip" data-adur="${k}">調整時間</button>`:""}${b.status!=="cancelled"&&b.status!=="declined"?` <button class="chip" data-arec="${k}">填燙染紀錄</button>`:""}</p>
     ${b.self?`<p class="meta" style="color:var(--gold)">客人自填：${esc(selfTxt(b.self))}</p>`:""}
+    ${isActive(b)&&b.phone?`<div class="hist" data-hist-box="${k}">${histHTML(b)}</div>`:""}
     ${adminDur===k?`<div class="confirm">這筆預約要鎖住多久？${durSel("adur-sel",dur)}<div class="actions"><button class="btn" data-adur-save="${k}">儲存</button><button class="btn ghost" data-adur-no>取消</button></div></div>`:""}
     ${adminRec===k?`<form id="c-rec" data-key="${k}" class="confirm" novalidate><b>燙染紀錄</b>（存到這位客人的燙染紀錄卡）
       <label class="f" for="r-date">日期</label><input class="t" id="r-date" type="date" value="${b.date}">
@@ -1043,7 +1046,7 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.nfrmNo!==undefined){nfRm=null;re();return}
   if(t.dataset.nfrmYes){const id=t.dataset.nfrmYes;t.disabled=true;
     fdb.collection("notifyAdmins").doc(id).delete().then(()=>{nfList=nfList.filter(x=>x.uid!==id);nfMsg="已移除。";nfErr=""}).catch(er=>{console.warn(er);nfErr="移除失敗，請檢查網路。";nfMsg=""}).finally(()=>{nfRm=null;re()});return}
-  if(t.dataset.atab){if(t.dataset.atab==="price"&&adminTab!=="price"){mEdit=null;mMsg=mErr=""}if(t.dataset.atab==="lm")lmList=null;if(t.dataset.atab==="set"){nfList=null;nfMsg=nfErr="";nfRm=null}if(t.dataset.atab==="wallet"&&adminTab!=="wallet"){wList=null;wPanel=wSel?wPanel:null}if(t.dataset.atab==="cards"&&adminTab!=="cards"){cList=null;cMode=null;cMsg=cErr=""}adminTab=t.dataset.atab;phoneMsg=phoneErr="";adminAct=null;renderAdmin();return}
+  if(t.dataset.atab){if(t.dataset.atab==="price"&&adminTab!=="price"){mEdit=null;mMsg=mErr=""}if(t.dataset.atab==="lm")lmList=null;if(t.dataset.atab==="set"){nfList=null;nfMsg=nfErr="";nfRm=null}if(t.dataset.atab==="cal")hist={};if(t.dataset.atab==="wallet"&&adminTab!=="wallet"){wList=null;wPanel=wSel?wPanel:null}if(t.dataset.atab==="cards"&&adminTab!=="cards"){cList=null;cMode=null;cMsg=cErr=""}adminTab=t.dataset.atab;phoneMsg=phoneErr="";adminAct=null;renderAdmin();return}
   if(t.dataset.cmon){calMonth+=+t.dataset.cmon;re();return}
   if(t.dataset.cday){calDay=t.dataset.cday;adminAct=null;re();return}
   if(t.dataset.cald!==undefined){calD=t.dataset.cald;adminAct=null;re();return}
@@ -1062,6 +1065,9 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.adurNo!==undefined){adminDur=null;re();return}
   if(t.dataset.adurSave){const b=load().find(x=>bkey(x)===t.dataset.adurSave),dur=+$("#adur-sel").value;adminDur=null;
     if(b){const clash=!canStart(b.date,b.time,dur,bkey(b),DS().length?dOf(b):"");changeDur(b,dur).then(()=>flashMsg(clash?"已儲存。注意：和其他預約或關閉的時段重疊了。":"已改成鎖定 "+durText(dur)+"。")).catch(er=>{console.warn(er);flashMsg("更新失敗，請檢查網路。")})}re();return}
+  if(t.dataset.hist){const b=load().find(x=>bkey(x)===t.dataset.hist);if(!b)return;histOpen=histOpen===t.dataset.hist?null:t.dataset.hist;
+    if(histOpen)ensureHist(b.phone,true);patchHist();return}
+  if(t.dataset.histRetry){delete hist[t.dataset.histRetry];patchHist();return}
   if(t.dataset.arec){adminRec=adminRec===t.dataset.arec?null:t.dataset.arec;adminDur=null;re();return}
   if(t.dataset.arecNo!==undefined){adminRec=null;re();return}
   if(t.dataset.paytoggle){const id=t.dataset.paytoggle,a=SHOP.pay;
@@ -1374,6 +1380,45 @@ async function saveVisit(id,vid,data){const t=new Date().toISOString(),by=await 
   const ref=fdb.collection("cards").doc(id),b=fdb.batch();
   if(vid)b.update(ref.collection("visits").doc(vid),v);else b.set(ref.collection("visits").doc(),{...v,createdAt:t,by});
   b.update(ref,{updatedAt:t});await b.commit()}
+/* ===== 行事曆：預約客人的消費紀錄 =====
+   用手機號碼把過去的預約、儲值會員卡異動、燙染紀錄合在一起。先只讀最近幾筆，按「看全部」才讀完整紀錄（燙染紀錄含照片，檔案較大）。 */
+const HIST_TTL=5*60e3;let hist={},histOpen=null;
+async function pastBookings(phone){if(!CLOUD)return load().filter(b=>b.phone===phone);
+  const q=await fdb.collection("bookings").where("phone","==",phone).get();return q.docs.map(d=>({...d.data(),id:d.id}))}
+async function histWallet(phone,full){const w=(await findWallets(phone))[0];if(!w)return {w:null,logs:[]};
+  if(full||!CLOUD)return {w,logs:await getLogs(w.tk)};
+  const q=await fdb.collection("wallets").doc(w.tk).collection("logs").orderBy("t","desc").limit(10).get();return {w,logs:q.docs.map(d=>d.data())}}
+async function histVisits(phone,full){let ids;
+  if(CLOUD)ids=(await fdb.collection("cards").where("phone","==",phone).get()).docs.map(d=>d.id);
+  else ids=Object.entries(loadC()).filter(([,c])=>c.phone===phone).map(([id])=>id);
+  const ls=await Promise.all(ids.map(id=>full||!CLOUD?getVisits(id):fdb.collection("cards").doc(id).collection("visits").orderBy("date","desc").limit(3).get().then(q=>q.docs.map(d=>d.data()))));
+  return ls.flat().map(({photo,...v})=>v)}
+/* 沒讀過、超過 5 分鐘、或要看全部但只讀了最近幾筆時才重新讀取；重讀時先保留舊資料 */
+function ensureHist(phone,full){const h=hist[phone];
+  if(h&&(h.full||!full)&&(h.busy||Date.now()-h.at<HIST_TTL))return;
+  const n=hist[phone]={...(h||{}),full:!!full||!!(h&&h.full),busy:true,at:Date.now()};
+  Promise.allSettled([pastBookings(phone),histWallet(phone,n.full),histVisits(phone,n.full)]).then(([b,w,v])=>{if(hist[phone]!==n)return;
+    [b,w,v].forEach(x=>{if(x.reason)console.warn("消費紀錄讀取失敗",x.reason)});
+    Object.assign(n,{busy:false,ready:true,bookings:b.value||[],wallet:w.value?w.value.w:null,logs:w.value?w.value.logs:[],visits:v.value||[],
+      bad:[b.reason&&"過去預約",w.reason&&"儲值紀錄",v.reason&&"燙染紀錄"].filter(Boolean)});patchHist()})}
+/* 只更新消費紀錄區塊，不重畫整頁，店家正在填的欄位才不會被清掉 */
+function patchHist(){if(view!=="admin"||adminTab!=="cal")return;const l=load();
+  document.querySelectorAll("[data-hist-box]").forEach(el=>{const b=l.find(x=>bkey(x)===el.dataset.histBox);if(b)el.innerHTML=histHTML(b)})}
+function histHTML(b){const k=bkey(b),open=histOpen===k;ensureHist(b.phone,open);const h=hist[b.phone];
+  if(!h.ready)return `<b>消費紀錄</b><p class="meta">讀取中…</p>`;
+  const past=h.bookings.filter(x=>bkey(x)!==k&&x.status==="confirmed"&&isPast(x.date,x.time)),day=iso=>ymd(new Date(iso));
+  const rows=[...past.map(x=>({d:x.date,s:x.date+x.time,tag:"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",r:x.total?`預估 ${money(x.total)}${x.up?" 起":""}`:""})),
+    ...h.logs.filter(x=>x.type!=="open"&&x.type!=="edit").map(x=>({d:day(x.t),s:day(x.t)+fmtDT(x.t).slice(-5),tag:WT[x.type]||x.type,txt:x.note||"",
+      r:[x.amount?`${x.amount>0?"+":"−"}${money(Math.abs(x.amount))}`:"",...(x.gifts||[]).map(g=>`${g.name} ${g.n>0?"＋":"−"}${Math.abs(g.n)}`)].filter(Boolean).join("、")})),
+    ...h.visits.map(x=>({d:x.date,s:x.date,tag:"燙染",txt:[x.permAmt?`燙 ${money(x.permAmt)}`:"",x.dyeAmt?`染 ${money(x.dyeAmt)}`:"",x.note||""].filter(Boolean).join("・"),r:x.amount?money(x.amount):""}))].sort((a,c)=>c.s.localeCompare(a.s));
+  const last=past.map(x=>x.date).concat(h.visits.map(x=>x.date),h.logs.filter(x=>x.type==="spend"||x.type==="redeem").map(x=>day(x.t))).sort().pop();
+  const sum=[last?`上次消費 ${last.replace(/-/g,"/")}`:"",past.length?`過去預約 ${past.length} 次`:"",h.wallet?`儲值餘額 ${money(h.wallet.balance||0)}`:""].filter(Boolean).join("・");
+  const more=rows.length>3||(!h.full&&(h.logs.length>=10||h.visits.length>=3)),show=open?rows:rows.slice(0,3);
+  return `<b>消費紀錄</b>${sum?`<p class="meta">${sum}</p>`:""}
+    ${h.bad.length?`<p class="err">${h.bad.join("、")}讀取失敗。 <button class="chip" type="button" data-hist-retry="${esc(b.phone)}">重試</button></p>`:""}
+    ${rows.length?`<ul class="log">${show.map(x=>`<li><span><b>${esc(x.tag)}</b>　${x.d.replace(/-/g,"/")}${x.txt?`<small>${esc(x.txt)}</small>`:""}</span><span class="r">${esc(x.r)}</span></li>`).join("")}</ul>`:h.bad.length?"":`<p class="meta">還沒有消費紀錄${h.wallet?"":"，可能是新客人"}。</p>`}
+    ${open&&h.busy?`<p class="meta">讀取完整紀錄中…</p>`:""}
+    ${more||open?`<button class="chip" type="button" data-hist="${k}" aria-expanded="${open}">${open?"收合":"看全部紀錄"}</button>`:""}`}
 async function delVisit(id,vid){if(!CLOUD){const all=loadC();all[id].visits=all[id].visits.filter(x=>x.vid!==vid);saveC(all);return}
   await fdb.collection("cards").doc(id).collection("visits").doc(vid).delete()}
 /* 照片縮小成 1000px 內的 JPEG，存在紀錄裡（Firestore 單筆上限 1MB） */
@@ -1480,7 +1525,7 @@ $("#v-admin").addEventListener("submit",async e=>{const id=e.target.id;if(!id.st
     const btn=e.target.querySelector("[type=submit]");btn.disabled=true;btn.textContent="儲存中…";
     try{const l=await listCards();let c=l.find(x=>x.phone===b.phone);const cid=c?c.id:await saveCard(null,{name:b.name,phone:b.phone});
       await saveVisit(cid,null,{date,permAmt,dyeAmt,amount:permAmt+dyeAmt,note:[note,`預約代碼 ${b.code}：${(b.items||[]).map(i=>i.name).join("、")}`].filter(Boolean).join("\n")});
-      adminRec=null;cList=null;flashMsg(`已存到 ${b.name} 的燙染紀錄卡。`);renderAdmin()}
+      adminRec=null;cList=null;delete hist[b.phone];flashMsg(`已存到 ${b.name} 的燙染紀錄卡。`);renderAdmin()}
     catch(er){console.warn(er);btn.disabled=false;btn.textContent="儲存紀錄";flashMsg("儲存失敗，請檢查網路。")}return}
   if(id==="c-info"){const g=s=>$(s).value.trim(),phone=g("#ci-phone").replace(/\D/g,"");
     const data={name:g("#ci-name").slice(0,20),no:g("#ci-no").slice(0,20),gender:radioVal("ci-gender"),phone,tel:g("#ci-tel").slice(0,20),birthday:g("#ci-bd"),address:g("#ci-addr").slice(0,80),
@@ -1561,7 +1606,7 @@ function renderAlert(){let el=$("#alert");
 document.addEventListener("click",e=>{const t=e.target.closest("[data-alert],[data-snd]");if(!t)return;
   if(t.dataset.snd){if(t.dataset.snd==="on"){sndOn=true;try{localStorage.setItem(SNDKEY,"1")}catch(er){}}unlockAudio();keepAwake();setTimeout(()=>{chime();if(view==="admin")renderAdmin()},80);return}
   const first=alerts[0];alerts=[];clearInterval(ringTimer);renderAlert();
-  if(t.dataset.alert==="see"&&first){adminTab="cal";calDay=first.date;const n=new Date(),d=new Date(first.date+"T00:00:00");calMonth=(d.getFullYear()-n.getFullYear())*12+d.getMonth()-n.getMonth();adminAct=null;go("admin")}});
+  if(t.dataset.alert==="see"&&first){adminTab="cal";hist={};calDay=first.date;const n=new Date(),d=new Date(first.date+"T00:00:00");calMonth=(d.getFullYear()-n.getFullYear())*12+d.getMonth()-n.getMonth();adminAct=null;go("admin")}});
 
 /* ===== 分頁與底部列 ===== */
 function go(v){view=v;
