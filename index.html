@@ -341,6 +341,11 @@ async function changeStatus(b,st){const t=new Date().toISOString(),extra=st==="c
 async function saveCheckout(b,amount,pay){const paid={amount,pay,at:new Date().toISOString()};
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){x.paid=paid;save(l)}return}
   await fdb.collection("bookings").doc(b.id).update({paid})}
+/* 已確認且已過時間的預約預設算有來；客人沒來才標記 noShow（可取消標記），預約狀態不變 */
+const isDone=b=>b.status==="confirmed"&&isPast(b.date,b.time),cameIn=b=>isDone(b)&&!b.noShow;
+async function saveNoShow(b,on){const v={noShow:on,noShowAt:new Date().toISOString()};
+  if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
+  await fdb.collection("bookings").doc(b.id).update(v)}
 /* 店家把預約改給另一位設計師 */
 async function changeDesigner(b,did){const v={designer:did,designerName:dName(did)};
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
@@ -880,7 +885,7 @@ function calHTML(){
   <p class="legend">數字是當天預約筆數：<i class="dc">2</i> 已確認　<i class="dp">1</i> 待確認</p>
   <h2 class="sec">${fmtDate(calDay)}${isClosed(dd,calDay)?"・公休":""}</h2>
   ${multi&&!isClosed(dd,calDay)?(()=>{const o=DS().filter(x=>dOff(x,calDay));return o.length?`<p class="sec-note">今天休假：${o.map(x=>esc(x.name)).join("、")}</p>`:""})():""}
-  <div class="list">${day.length?day.map(b=>{const [sl,sc]=ST[b.status]||ST.pending,act=isActive(b)&&!isPast(b.date,b.time);
+  <div class="list">${day.length?day.map(b=>{const [sl,sc]=isDone(b)&&b.noShow?["未到","off"]:ST[b.status]||ST.pending,act=isActive(b)&&!isPast(b.date,b.time);
     const k=bkey(b),dur=b.dur||SHOP.step;
     return `<div class="card bk ${isActive(b)?"":"dim"}"><div class="row"><span class="name">${b.time}–${addMin(b.time,dur)}　${esc(b.name)}</span><span class="status ${sc}">${sl}</span></div>
     ${multi?`<p class="meta" style="margin:2px 0 0">設計師：<b>${esc(dName(dOf(b))||b.designerName||"")}</b>${b.anyDesigner?"（客人不指定）":""}${act?` <button class="chip" data-adz="${k}">換設計師</button>`:""}</p>`:""}
@@ -888,7 +893,8 @@ function calHTML(){
     <p class="meta">${b.phone}・${b.source==="phone"?"電話預約":"線上預約"}・代碼 ${b.code}${b.source!=="phone"?(b.lineUid?"・LINE 已綁定":"・未綁 LINE"):""}</p>
     <p class="meta">${b.items.map(i=>esc(i.name)).join("、")||"未指定項目"}${b.note?`・${esc(b.note)}`:""}</p>
     <p class="meta">鎖定 ${durText(dur)}${act?` <button class="chip" data-adur="${k}">調整時間</button>`:""}${b.status!=="cancelled"&&b.status!=="declined"?` <button class="chip" data-arec="${k}">填燙染紀錄</button>`:""}</p>
-    ${b.status==="confirmed"&&isPast(b.date,b.time)?`<p class="meta">${b.paid?`<b style="color:var(--ok)">實收 ${money(b.paid.amount)}</b>・${payName(b.paid.pay)}　`:`尚未登記實收（預估 ${money(estOf(b))}）　`}<button class="chip" data-achk="${k}">${b.paid?"修改實收":"登記實收"}</button></p>`:""}
+    ${isDone(b)?`<p class="meta">${b.noShow?`不計入消費　<button class="chip" data-ans="${k}" data-on="0">取消未到</button>`
+      :`${b.paid?`<b style="color:var(--ok)">實收 ${money(b.paid.amount)}</b>・${payName(b.paid.pay)}`:`自動計入（預估 ${money(estOf(b))}）`}　<button class="chip" data-ans="${k}" data-on="1">未到</button> <button class="chip" data-achk="${k}">${b.paid?"修改實收":"登記實收"}</button>`}</p>`:""}
     ${b.self?`<p class="meta" style="color:var(--gold)">客人自填：${esc(selfTxt(b.self))}</p>`:""}
     ${isActive(b)&&b.phone?`<div class="hist" data-hist-box="${k}">${histHTML(b)}</div>`:""}
     ${adminDur===k?`<div class="confirm">這筆預約要鎖住多久？${durSel("adur-sel",dur)}<div class="actions"><button class="btn" data-adur-save="${k}">儲存</button><button class="btn ghost" data-adur-no>取消</button></div></div>`:""}
@@ -1097,6 +1103,9 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.arec){adminRec=adminRec===t.dataset.arec?null:t.dataset.arec;adminDur=null;re();return}
   if(t.dataset.arecNo!==undefined){adminRec=null;re();return}
   if(t.dataset.achk){adminChk=adminChk===t.dataset.achk?null:t.dataset.achk;adminDur=adminRec=null;re();return}
+  if(t.dataset.ans){const b=load().find(x=>bkey(x)===t.dataset.ans),on=t.dataset.on==="1";if(!b)return;t.disabled=true;
+    saveNoShow(b,on).then(()=>{if(adminChk===bkey(b))adminChk=null;delete hist[b.phone];flashMsg(on?`已標記 ${b.name} 未到，不計入消費。`:`已取消 ${b.name} 的未到標記。`);re()})
+      .catch(er=>{console.warn(er);t.disabled=false;flashMsg("儲存失敗，請檢查網路。")});return}
   if(t.dataset.achkNo!==undefined){adminChk=null;re();return}
   if(t.dataset.paytoggle){const id=t.dataset.paytoggle,a=SHOP.pay;
     if(a.includes(id)){if(a.length===1){const er=$("#pay-err");er.textContent="至少要保留一種付款方式。";er.hidden=false;return}a.splice(a.indexOf(id),1)}else a.push(id);
@@ -1438,8 +1447,8 @@ function histHTML(b){const k=bkey(b);return histBody(b.phone,histOpen===k,k)}
 /* k 是行事曆那筆預約的代號：本身不列入紀錄，並顯示「看全部／收合」；LINE 會員分頁不帶 k，直接列全部 */
 function histBody(phone,open,k){ensureHist(phone,open);const h=hist[phone];
   if(!h.ready)return `<b>消費紀錄</b><p class="meta">讀取中…</p>`;
-  const past=h.bookings.filter(x=>bkey(x)!==k&&x.status==="confirmed"&&isPast(x.date,x.time)),day=iso=>ymd(new Date(iso));
-  const rows=[...past.map(x=>({d:x.date,s:x.date+x.time,tag:"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",pre:x.paid?"實收":(x.total?"預估":""),r:x.paid?money(x.paid.amount):(x.total?money(x.total)+(x.up?" 起":""):"")})),
+  const done=h.bookings.filter(x=>bkey(x)!==k&&isDone(x)),past=done.filter(cameIn),day=iso=>ymd(new Date(iso));
+  const rows=[...done.map(x=>({d:x.date,s:x.date+x.time,tag:x.noShow?"未到":"預約",txt:(x.items||[]).map(i=>i.name).join("、")||"未指定項目",pre:x.noShow?"":x.paid?"實收":(x.total?"預估":""),r:x.noShow?"":x.paid?money(x.paid.amount):(x.total?money(x.total)+(x.up?" 起":""):"")})),
     ...h.logs.filter(x=>x.type!=="open"&&x.type!=="edit").map(x=>({d:day(x.t),s:day(x.t)+fmtDT(x.t).slice(-5),tag:WT[x.type]||x.type,
       txt:[x.note||"",...(x.gifts||[]).map(g=>`${g.name} ${g.n>0?"＋":"−"}${Math.abs(g.n)}`)].filter(Boolean).join("\n"),r:x.amount?`${x.amount>0?"+":"−"}${money(Math.abs(x.amount))}`:""})),
     ...h.visits.map(x=>({d:x.date,s:x.date,tag:"燙染",txt:[x.permAmt?`燙 ${money(x.permAmt)}`:"",x.dyeAmt?`染 ${money(x.dyeAmt)}`:"",x.note||""].filter(Boolean).join("\n"),r:x.amount?money(x.amount):""}))].sort((a,c)=>c.s.localeCompare(a.s));
@@ -1604,8 +1613,8 @@ function statTabs(){return `<div class="subtabs">${[["item","項目統計"],["mo
 function statHTML(){const now=new Date();statMonth=statMonth||ymd(new Date(now.getFullYear(),now.getMonth(),1)).slice(0,7);
   if(!stErr)loadStat();
   if(CLOUD&&!stAll)return `<h2 class="sec">消費統計</h2>${stErr?`<p class="err">預約紀錄讀取失敗，請檢查網路。 <button class="chip" type="button" data-stretry>重試</button></p>`:`<p class="meta">讀取完整預約紀錄中…</p>`}`;
-  const all=statBookings().filter(b=>b.status==="confirmed"&&isPast(b.date,b.time)),bs=all.filter(b=>(b.date||"").slice(0,7)===statMonth);
-  const head=`<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約。有登記實收的預約以實收計，沒登記的仍是價目表預估價（標示「起」的以起價計）。登記實收的預約，項目金額依價目表比例分攤。儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
+  const all=statBookings().filter(cameIn),bs=all.filter(b=>(b.date||"").slice(0,7)===statMonth);
+  const head=`<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約，預設都算有來，標記「未到」的不計入。有登記實收的預約以實收計，沒登記的仍是價目表預估價（標示「起」的以起價計）。登記實收的預約，項目金額依價目表比例分攤。儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
   <div class="card"><label class="f" for="st-month">統計月份</label><input class="t" id="st-month" type="month" value="${statMonth}"></div>`;
   return head+statTabs()+`<div style="margin-top:12px">${statView==="mon"?statMonthHTML(all):statView==="day"?statDayHTML(bs):statView==="cust"?statCustHTML(all):statItemHTML(bs)}</div>`}
 function statItemHTML(bs){const agg={};let total=0,up=false,cnt=0;
@@ -1651,8 +1660,8 @@ const localDT=iso=>{if(!iso)return "";const d=new Date(iso);return `${ymd(d)} ${
 async function doExport(kind){const from=xFrom,to=xTo,inR=d=>d>=from&&d<=to;let rows,name;
   if(kind==="bookings"){let l;if(CLOUD){const q=await fdb.collection("bookings").where("date",">=",from).where("date","<=",to).get();l=q.docs.map(d=>d.data())}else l=load().filter(b=>inR(b.date));
     l.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
-    rows=[["日期","時間","設計師","姓名","手機","服務項目","預估金額","付款方式","狀態","來源","預約代碼","備註","建立時間","確認時間","取消時間","客人自填燙染","實收金額","實收付款方式"],
-      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),DS().length?(dName(dOf(b))||b.designerName||""):"",b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):"",b.paid?b.paid.amount:"",b.paid?payName(b.paid.pay):""])];name="Bookings"}
+    rows=[["日期","時間","設計師","姓名","手機","服務項目","預估金額","付款方式","狀態","來源","預約代碼","備註","建立時間","確認時間","取消時間","客人自填燙染","實收金額","實收付款方式","未到"],
+      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),DS().length?(dName(dOf(b))||b.designerName||""):"",b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):"",b.paid&&!b.noShow?b.paid.amount:"",b.paid&&!b.noShow?payName(b.paid.pay):"",b.noShow?"未到":""])];name="Bookings"}
   else if(kind==="wallet"){const ws=await findWallets(null,true);rows=[["時間","會員","手機","類型","金額","贈品","異動後餘額","實收金額","付款方式","說明","經手人"]];const all=[];
     for(const w of ws){const logs=await getLogs(w.tk);logs.forEach(x=>{if(inR(ymd(new Date(x.t))))all.push([x.t,w,x])})}
     all.sort((a,b)=>a[0].localeCompare(b[0]));
