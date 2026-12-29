@@ -26,7 +26,7 @@
   --on-dark:#f3e6d3; --ok:#86b07e; --danger:#e08a73; color-scheme:dark}
 *{box-sizing:border-box}
 /* 柔和配色：深底按鈕改白字、底部「選擇時間」改白底 */
-.chip[aria-pressed="true"],.date[aria-pressed="true"],.cday.sel,.chip.opt:has(input:checked){color:#fff!important}
+.chip[aria-pressed="true"],.cday.sel,.chip.opt:has(input:checked){color:#fff!important}
 .chip[aria-pressed="true"] b{color:#fff!important}
 #bar-next{background:#fff!important;color:var(--espresso)!important;border-color:#fff!important}
 .card.sel .pick{color:#fff!important}
@@ -72,13 +72,6 @@ h2.sec::after{content:"";flex:1;height:1px;background:var(--line)}
 .btn:disabled{opacity:.4;cursor:not-allowed}
 .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .btn.danger{background:var(--danger);color:#fff}
-.dates{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x mandatory}
-.date{flex:none;width:64px;scroll-snap-align:start;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:8px 0;text-align:center;font:inherit;cursor:pointer}
-.date .d{display:block;font-family:var(--f-display);font-size:29px;line-height:1.2}
-.date .w{font-size:16px;color:var(--ink-2)}
-.date[aria-pressed="true"]{background:var(--espresso);border-color:var(--espresso);color:var(--gold-soft)}
-.date[aria-pressed="true"] .w{color:var(--on-dark)}
-.date:disabled{opacity:.35;cursor:not-allowed}
 .times{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .times .chip{border-radius:10px;padding:8px 0;text-align:center}
 label.f{display:block;font-size:17px;color:var(--ink-2);margin:14px 0 4px}
@@ -124,6 +117,10 @@ select.t{width:100%;font:inherit;font-size:21px;padding:10px 12px;border:1px sol
 .cday.today{border-color:var(--gold)}
 .cday.sel{background:var(--espresso);color:var(--gold-soft);border-color:var(--espresso)}
 .cday.closed{opacity:.5}
+.cday:disabled{cursor:not-allowed;background:transparent;border-color:transparent;color:var(--ink-2)}
+.cday.out{opacity:.45}
+.cday.sel .tag-s{color:inherit}
+.mon-nav:disabled{opacity:.3;cursor:not-allowed;text-decoration:none}
 .tag-s{font-size:15px;color:var(--ink-2)}
 .dots{display:flex;gap:2px}
 .dc,.dp{font-style:normal;font-size:15px;line-height:16px;min-width:16px;padding:0 3px;border-radius:8px;text-align:center}
@@ -182,7 +179,7 @@ h3.sub{font-family:var(--f-display);font-size:21px;color:var(--gold);margin:18px
 @media (prefers-reduced-motion:no-preference){.alert-in{animation:pop .3s ease-out}@keyframes pop{from{transform:translateY(-30px);opacity:0}}}
 /* 店家專用網址（#admin）：只顯示後台 */
 body.admin-mode nav.tabs,body.admin-mode [data-go="menu"],body.admin-mode #bar{display:none!important}
-@media (prefers-reduced-motion:no-preference){.card,.chip,.date{transition:background .15s,border-color .15s}}
+@media (prefers-reduced-motion:no-preference){.card,.chip,.cday{transition:background .15s,border-color .15s}}
 </style>
 
 <header class="top">
@@ -375,7 +372,7 @@ function seedMenu(){if(menuState===false&&isAdmin)fdb.collection("config").doc("
 /* ===== 狀態 ===== */
 const sel = { wash:null, care:{}, perm:new Set(), dye:new Set(), addon:new Set() }; // care: {id:{len, ext:Set}}
 let pickPay=null;
-let pickDate=null, pickTime=null, lastBooking=null, view="menu", pickD="" /* 指定的設計師，空白 = 不指定 */;
+let pickDate=null, bookMon=null /* 預約月曆正在看的月份 YYYY-MM，空白 = 跟著選到的日期 */, pickTime=null, lastBooking=null, view="menu", pickD="" /* 指定的設計師，空白 = 不指定 */;
 
 const $=s=>document.querySelector(s);
 const money=n=>"$"+n.toLocaleString("en-US");
@@ -474,6 +471,19 @@ function genCode(){const used=new Set(load().filter(x=>isActive(x)&&!isPast(x.da
 function isPast(date,time){return new Date(`${date}T${time}:00`)<=new Date()}
 function dayHasSlot(date,dur){return slotsOf().some(t=>!isPast(date,t)&&!slotBlocked(date,t,dur))}
 
+/* 客人選日期的月曆：只有開放預約的天數（SHOP.days）內、有空檔的日子可以點 */
+function bookCalHTML(days,dur){
+  const from=ymd(days[0]),to=ymd(days[days.length-1]),minM=from.slice(0,7),maxM=to.slice(0,7);
+  let mon=bookMon||(pickDate||from).slice(0,7);if(mon<minM)mon=minM;if(mon>maxM)mon=maxM;
+  const [y,m]=mon.split("-").map(Number),dim=new Date(y,m,0).getDate(),cells=[];
+  for(let i=new Date(y,m-1,1).getDay();i>0;i--)cells.push("<span></span>");
+  for(let n=1;n<=dim;n++){const d=new Date(y,m-1,n),k=ymd(d),out=k<from||k>to,closed=!out&&isClosed(d,k),off=!out&&!closed&&dayOff(k,pickD),full=!out&&!closed&&!off&&!dayHasSlot(k,dur);
+    const tag=closed?"公休":off?"休假":full?"額滿":k===from?"今天":"";
+    cells.push(`<button type="button" class="cday${pickDate===k?" sel":""}${k===from?" today":""}${out?" out":""}" data-date="${k}" aria-label="${fmtDate(k)}${tag?" "+tag:""}" aria-pressed="${pickDate===k}" ${out||closed||off||full?"disabled":""}><span class="n">${n}</span>${tag?`<span class="tag-s">${tag}</span>`:""}</button>`)}
+  const mv=x=>ymd(new Date(y,m-1+x,1)).slice(0,7);
+  return `<div class="row"><button type="button" class="chip mon-nav" data-bmon="${mv(-1)}" aria-label="上個月" ${mon<=minM?"disabled":""}>‹</button><span class="name" aria-live="polite">${y} 年 ${m} 月</span><button type="button" class="chip mon-nav" data-bmon="${mv(1)}" aria-label="下個月" ${mon>=maxM?"disabled":""}>›</button></div>
+  <div class="cal">${[..."日一二三四五六"].map(w=>`<span class="cw">${w}</span>`).join("")}${cells.join("")}</div>
+  <p class="legend">${pickDate?`已選 <b>${fmtDate(pickDate)}</b><br>`:""}目前開放預約到 ${fmtDate(to)}</p>`}
 function renderBook(){
   const items=chosenItems();
   if(lastBooking){renderTicket();return}
@@ -492,9 +502,7 @@ function renderBook(){
   $("#v-book").innerHTML=`
   ${showD?`<h2 class="sec">選擇設計師</h2><div class="chips" id="f-designer"><button class="chip" data-designer="" aria-pressed="${!pickD}">不指定（誰有空都可以）</button>${dOnline().map(x=>`<button class="chip" data-designer="${esc(x.id)}" aria-pressed="${pickD===x.id}">${esc(x.name||"設計師")}</button>`).join("")}</div>`:""}
   <h2 class="sec">選擇日期</h2>
-  <div class="dates">${days.map(d=>{const k=ymd(d),closed=isClosed(d,k),off=!closed&&dayOff(k,pickD),full=!closed&&!off&&!dayHasSlot(k,dur);
-    return `<button class="date" data-date="${k}" aria-pressed="${pickDate===k}" ${closed||off||full?"disabled":""}>
-      <span class="w">${d.getMonth()+1}月</span><span class="d">${d.getDate()}</span><span class="w">${closed?"公休":off?"休假":full?"額滿":"週"+WK[d.getDay()]}</span></button>`}).join("")}</div>
+  ${bookCalHTML(days,dur)}
   <h2 class="sec">選擇時間</h2><p class="sec-note">你選的項目約需 <b>${durText(dur)}</b>，只會顯示時間夠用的時段。</p>
   ${pickDate?`<div class="times">${slotsOf().map(t=>{const dis=isPast(pickDate,t)||slotBlocked(pickDate,t,dur);
     return `<button class="chip" data-time="${t}" aria-pressed="${pickTime===t}" ${dis?"disabled":""}>${t}</button>`}).join("")}</div>`:`<p class="sec-note">近期已無可預約時段。</p>`}
@@ -521,12 +529,12 @@ function renderBook(){
     <p class="err" id="f-err" hidden></p>
     <div class="actions"><button class="btn" type="submit" id="f-submit">確認預約</button><button class="btn ghost" type="button" data-go="menu">修改項目</button></div>
   </form>`;
-  const dd=$("#v-book .date[aria-pressed='true']");if(dd)dd.scrollIntoView({block:"nearest",inline:"center"});
 }
 $("#v-book").addEventListener("click",e=>{
   const t=e.target.closest("button");if(!t)return;
-  if(t.dataset.designer!==undefined){pickD=t.dataset.designer;pickTime=null;keepForm(renderBook)}
-  else if(t.dataset.date){pickDate=t.dataset.date;pickTime=null;keepForm(renderBook)}
+  if(t.dataset.designer!==undefined){pickD=t.dataset.designer;bookMon=null;pickTime=null;keepForm(renderBook)}
+  else if(t.dataset.bmon){bookMon=t.dataset.bmon;keepForm(renderBook)}
+  else if(t.dataset.date){pickDate=t.dataset.date;bookMon=null;pickTime=null;keepForm(renderBook)}
   else if(t.dataset.time){pickTime=t.dataset.time;keepForm(renderBook)}
   else if(t.dataset.pay){pickPay=t.dataset.pay;document.querySelectorAll("#f-pay .chip").forEach(c=>c.setAttribute("aria-pressed",c===t))}
   else if(t.dataset.newbook!==undefined){lastBooking=null;resetSel();go("menu")}
@@ -670,7 +678,7 @@ function renderTicket(){const b=lastBooking;
     <p class="fine">如需更改或取消，請到「查詢／取消」${lineOn()?"用 LINE 登入，或":""}輸入手機號碼和預約代碼。</p>
     <div class="actions"><button class="btn" data-lookup>查看我的預約</button><button class="btn ghost" data-newbook>再預約一筆</button></div>`;
 }
-function resetSel(){sel.wash=null;sel.care={};sel.perm.clear();sel.dye.clear();sel.addon.clear();pickDate=null;pickTime=null;renderMenu();updateBar()}
+function resetSel(){sel.wash=null;sel.care={};sel.perm.clear();sel.dye.clear();sel.addon.clear();pickDate=null;bookMon=null;pickTime=null;renderMenu();updateBar()}
 
 /* ===== 查詢／取消：經過後端驗證（LINE 登入，或手機＋預約代碼），不會看到別人的預約 ===== */
 let pendingCancel=null,lastCred=null;
