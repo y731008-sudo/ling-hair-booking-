@@ -655,6 +655,8 @@ $("#v-book").addEventListener("submit",async e=>{
   const btn=$("#f-submit");btn.disabled=true;btn.textContent="送出中…";let b;
   if(CLOUD){try{const r=await api("book",{name,phone,note,date:pickDate,time:pickTime,designer:pickD,pay,sel:selPayload(),self:readSelf(),idToken:lineUser?liff.getIDToken():null});b=r.booking;if(r.member){setLM(r.member);editMember=false}}
     catch(er){console.warn(er);btn.disabled=false;btn.textContent="確認預約";if(/過期/.test(er.message)){lineExpired();keepForm(renderBook)}
+      /* 後端 Code.gs 還沒更新開放期限時，較遠的日期會被擋下 */
+      if(er.user&&/日期目前不開放/.test(er.message))return fail(`${fmtDate(pickDate)} 還沒辦法線上送出，預約沒有成立。請直接傳 LINE 給我們預約，或先選近一點的日期。`);
       return fail(er.user?er.message:"網路不穩，預約沒有送出，請再按一次。")}}
   else{const dz=pickDesigner(pickDate,pickTime,dur,pickD);b={code:genCode(),name,phone,note,date:pickDate,time:pickTime,dur,items,total:sum,up,pay,status:"pending",source:"online",self:readSelf(),createdAt:new Date().toISOString()};
     if(dz&&dz.id){b.designer=dz.id;b.designerName=dz.name||"";if(!pickD)b.anyDesigner=true}await addBooking(b)}
