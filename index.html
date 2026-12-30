@@ -254,6 +254,8 @@ const SHOP = { open:"13:00", close:"22:00" /* 最後收客時間 */, step:30, ca
   goal:10 /* 集滿幾點可兌換 */, reward:"w500" /* 兌換贈送的項目 */,
   pay:["cash","linepay","twpay"] /* 店家接受的付款方式 */, qr:{} /* 各付款方式的收款碼圖片 */,
   plans:[{id:"p1",pay:5000,bonus:500,gifts:[],on:true},{id:"p2",pay:10000,bonus:1000,gifts:[{name:"結構式系統護髮",kind:"service",n:1},{name:"洗髮精",kind:"product",n:1}],on:true}] /* 儲值方案（範例，店家設定可改） */ };
+/* 暫停線上預約的項目：ids 在 from～to（到店日期，含頭尾）之間客人不能選，其他日期照常；過了 to 自動恢復。店家後台新增電話預約不受限 */
+const PAUSES=[{ids:["w500","w800"],from:"2027-01-25",to:"2027-02-03"}];
 const PAYS=[["cash","現金"],["linepay","LINE Pay"],["twpay","台灣Pay"],["jkopay","街口支付"],["pxpay","全支付"],["easywallet","悠遊付"],["icashpay","icash Pay"],["card","信用卡"],["transfer","銀行轉帳"]];
 /* 結帳可選的付款方式：多了「儲值扣款」（只做記錄，餘額仍在「儲值會員」扣款） */
 const PAYS_CHK=[...PAYS,["wallet","儲值扣款"]];
@@ -406,6 +408,9 @@ function chosenItems(){
     arr.forEach(x=>{if(set.has(x.id))out.push({id:x.id,name:x.name,price:x.price,up:!!x.up,dur:x.dur||0})});
   return out;
 }
+/* 已選項目裡，這一天暫停預約的 */
+const pausedOn=(items,k)=>items.filter(x=>PAUSES.some(p=>k>=p.from&&k<=p.to&&p.ids.includes(x.id)));
+const pauseNote=id=>PAUSES.filter(p=>p.ids.includes(id)&&p.to>=ymd(new Date())).map(p=>`${fmtDate(p.from)}到 ${fmtDate(p.to)}暫停預約`).join("、");
 function totals(items){return {sum:items.reduce((a,b)=>a+b.price,0),up:items.some(i=>i.up)}}
 
 /* ===== 價目表畫面 ===== */
@@ -427,7 +432,7 @@ function renderMenu(){
   if(menuTab==="wash"){h.push(`<h2 class="sec">洗護方案</h2><p class="sec-note">每個方案擇一，皆含洗後保養與專業吹整。</p><div class="list">`);
   for(const w of WASH){const on=sel.wash===w.id;
     h.push(`<div class="card${on?" sel":""}"><div class="row"><span class="name">${w.name}</span><span class="price">${money(w.price)}</span></div>
-    ${incHTML(w.inc)}<button class="pick" data-wash="${w.id}">${on?"已選擇 ✓":"選這個方案"}</button></div>`);}
+    ${incHTML(w.inc)}${pauseNote(w.id)?`<p class="meta" style="margin:8px 0 0;color:var(--danger)">${pauseNote(w.id)}</p>`:""}<button class="pick" data-wash="${w.id}">${on?"已選擇 ✓":"選這個方案"}</button></div>`);}
   h.push(`</div>`)}
   if(menuTab==="care"){h.push(`<h2 class="sec">髮膜護髮</h2><p class="sec-note">依髮長計價，點選髮長即可加入。</p><div class="list">`);
   for(const c of CARE){const s=sel.care[c.id];
@@ -490,14 +495,14 @@ function isPast(date,time){return new Date(`${date}T${time}:00`)<=new Date()}
 function dayHasSlot(date,dur){return slotsOf().some(t=>!isPast(date,t)&&!slotBlocked(date,t,dur))}
 
 /* 客人選日期的月曆：只有開放預約的期間（今天到 SHOP.openUntil）內、有空檔的日子可以點 */
-function bookCalHTML(dur){
+function bookCalHTML(dur,items){
   const from=ymd(new Date()),to=SHOP.openUntil,minM=from.slice(0,7),maxM=to.slice(0,7);
   let mon=bookMon||(pickDate||from).slice(0,7);if(mon<minM)mon=minM;if(mon>maxM)mon=maxM;
   const [y,m]=mon.split("-").map(Number),dim=new Date(y,m,0).getDate(),cells=[];
   for(let i=new Date(y,m-1,1).getDay();i>0;i--)cells.push("<span></span>");
-  for(let n=1;n<=dim;n++){const d=new Date(y,m-1,n),k=ymd(d),out=k<from||k>to,closed=!out&&isClosed(d,k),off=!out&&!closed&&dayOff(k,pickD),full=!out&&!closed&&!off&&!dayHasSlot(k,dur);
-    const tag=closed?"公休":off?"休假":full?"額滿":k===from?"今天":"";
-    cells.push(`<button type="button" class="cday${pickDate===k?" sel":""}${k===from?" today":""}${out?" out":""}" data-date="${k}" aria-label="${fmtDate(k)}${tag?" "+tag:""}" aria-pressed="${pickDate===k}" ${out||closed||off||full?"disabled":""}><span class="n">${n}</span>${tag?`<span class="tag-s">${tag}</span>`:""}</button>`)}
+  for(let n=1;n<=dim;n++){const d=new Date(y,m-1,n),k=ymd(d),out=k<from||k>to,closed=!out&&isClosed(d,k),off=!out&&!closed&&dayOff(k,pickD),stop=!out&&!closed&&!off&&pausedOn(items,k).length>0,full=!out&&!closed&&!off&&!stop&&!dayHasSlot(k,dur);
+    const tag=closed?"公休":off?"休假":stop?"暫停":full?"額滿":k===from?"今天":"";
+    cells.push(`<button type="button" class="cday${pickDate===k?" sel":""}${k===from?" today":""}${out?" out":""}" data-date="${k}" aria-label="${fmtDate(k)}${tag?" "+tag:""}" aria-pressed="${pickDate===k}" ${out||closed||off||stop||full?"disabled":""}><span class="n">${n}</span>${tag?`<span class="tag-s">${tag}</span>`:""}</button>`)}
   const mv=x=>ymd(new Date(y,m-1+x,1)).slice(0,7);
   return `<div class="row"><button type="button" class="chip mon-nav" data-bmon="${mv(-1)}" aria-label="上個月" ${mon<=minM?"disabled":""}>‹</button><span class="name" aria-live="polite">${y} 年 ${m} 月</span><button type="button" class="chip mon-nav" data-bmon="${mv(1)}" aria-label="下個月" ${mon>=maxM?"disabled":""}>›</button></div>
   <div class="cal">${[..."日一二三四五六"].map(w=>`<span class="cw">${w}</span>`).join("")}${cells.join("")}</div>
@@ -512,15 +517,16 @@ function renderBook(){
   for(let i=0;i<=366;i++){const d=new Date(now.getFullYear(),now.getMonth(),now.getDate()+i);if(ymd(d)>SHOP.openUntil)break;days.push(d)}
   if(pickD&&!dCands(pickD).length)pickD="";
   const showD=dOnline().length>1;
-  if(pickDate){const pd=new Date(pickDate+"T00:00:00");if(pickDate>SHOP.openUntil||isClosed(pd,pickDate)||dayOff(pickDate,pickD)){pickDate=null;pickTime=null}}
+  if(pickDate){const pd=new Date(pickDate+"T00:00:00");if(pickDate>SHOP.openUntil||isClosed(pd,pickDate)||dayOff(pickDate,pickD)||pausedOn(items,pickDate).length){pickDate=null;pickTime=null}}
   const dur=durOf(items);
-  if(!pickDate){const first=days.find(d=>!isClosed(d,ymd(d))&&!dayOff(ymd(d),pickD)&&dayHasSlot(ymd(d),dur));pickDate=first?ymd(first):null}
+  if(!pickDate){const first=days.find(d=>!isClosed(d,ymd(d))&&!dayOff(ymd(d),pickD)&&!pausedOn(items,ymd(d)).length&&dayHasSlot(ymd(d),dur));pickDate=first?ymd(first):null}
   if(pickTime&&(isPast(pickDate,pickTime)||slotBlocked(pickDate,pickTime,dur)))pickTime=null;
   const {sum,up}=totals(items);
   $("#v-book").innerHTML=`
   ${showD?`<h2 class="sec">選擇設計師</h2><div class="chips" id="f-designer"><button class="chip" data-designer="" aria-pressed="${!pickD}">不指定（誰有空都可以）</button>${dOnline().map(x=>`<button class="chip" data-designer="${esc(x.id)}" aria-pressed="${pickD===x.id}">${esc(x.name||"設計師")}</button>`).join("")}</div>`:""}
   <h2 class="sec">選擇日期</h2>
-  ${days.length?bookCalHTML(dur):`<p class="sec-note">目前還沒開放新的預約日期，歡迎傳 LINE 詢問店家。</p>`}
+  ${items.filter(i=>pauseNote(i.id)).map(i=>`<p class="sec-note" style="color:var(--danger)">「${esc(i.name)}」${pauseNote(i.id)}。這段期間到店，請改選其他方案。</p>`).join("")}
+  ${days.length?bookCalHTML(dur,items):`<p class="sec-note">目前還沒開放新的預約日期，歡迎傳 LINE 詢問店家。</p>`}
   <h2 class="sec">選擇時間</h2><p class="sec-note">你選的項目約需 <b>${durText(dur)}</b>，只會顯示時間夠用的時段。</p>
   ${pickDate?`<div class="times">${slotsOf().map(t=>{const dis=isPast(pickDate,t)||slotBlocked(pickDate,t,dur);
     return `<button class="chip" data-time="${t}" aria-pressed="${pickTime===t}" ${dis?"disabled":""}>${t}</button>`}).join("")}</div>`:days.length?`<p class="sec-note">近期已無可預約時段。</p>`:""}
@@ -663,6 +669,7 @@ $("#v-book").addEventListener("submit",async e=>{
   if(!name)return fail("請填寫姓名。");
   if(!/^09\d{8}$/.test(phone))return fail("手機號碼請輸入 09 開頭的 10 位數字。");
   const items=chosenItems(),{sum,up}=totals(items),dur=durOf(items);
+  if(pausedOn(items,pickDate).length){pickDate=null;pickTime=null;keepForm(renderBook);return}
   if(isPast(pickDate,pickTime)||slotBlocked(pickDate,pickTime,dur)){pickTime=null;keepForm(renderBook);return fail("這個時段剛剛被預約走了，請改選其他時間。")}
   if(needJoin()){renderBook();return}
   const pay=F.pay?(SHOP.pay.includes(pickPay)?pickPay:SHOP.pay[0]):null;
