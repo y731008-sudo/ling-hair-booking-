@@ -363,6 +363,13 @@ const isDone=b=>b.status==="confirmed"&&isPast(b.date,b.time),cameIn=b=>isDone(b
 async function saveNoShow(b,on){const v={noShow:on,noShowAt:new Date().toISOString()};
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
   await fdb.collection("bookings").doc(b.id).update(v)}
+/* 現場收入：不經過預約直接記一筆。和預約放在同一個 bookings 集合（不用改安全規則），status 用 income，
+   所以不佔時段、不寫 avail、不傳 LINE；刪除只改成 void，紀錄仍保留 */
+const isInc=b=>b.status==="income"||b.status==="void",counted=b=>b.status==="income"||cameIn(b);
+async function saveIncome(b){if(!CLOUD){b.id=b.id||"i"+Date.now();const l=load();l.push(b);save(l);return b}
+  const ref=fdb.collection("bookings").doc();b.id=ref.id;await ref.set(b);return b}
+async function updIncome(id,v){if(!CLOUD){const l=load(),x=l.find(y=>y.id===id);if(x){Object.assign(x,v);save(l)}return}
+  await fdb.collection("bookings").doc(id).update(v)}
 /* 店家把預約改給另一位設計師 */
 async function changeDesigner(b,did){const v={designer:did,designerName:dName(did)};
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
@@ -374,7 +381,8 @@ function flashMsg(m){let el=$("#flash");if(!el){el=document.createElement("div")
   el.style.cssText="position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#2b211c;color:#fff;padding:10px 16px;border-radius:999px;z-index:60;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.25)";document.body.appendChild(el)}
   el.textContent=m;el.hidden=false;clearTimeout(el._t);el._t=setTimeout(()=>{el.hidden=true},3500)}
 function refresh(){if(view==="menu")renderMenu();if(view==="book"&&!lastBooking)keepForm(renderBook);
-  if(view==="admin"&&(adminTab==="cal"||(CLOUD&&!isAdmin))){if(adminChk)keepFormC(renderAdmin);else renderAdmin()}}
+  if(view==="admin"&&(adminTab==="cal"||(CLOUD&&!isAdmin))){if(adminChk)keepFormC(renderAdmin);else renderAdmin()}
+  if(view==="admin"&&adminTab==="income"&&(!CLOUD||isAdmin))reInc()}
 function startCloud(){if(!CLOUD)return;let unsub=null;
   let lineStarted=false;
   fdb.collection("config").doc("shop").onSnapshot(d=>{if(d.exists)applySettings(d.data());refresh();if(!lineStarted){lineStarted=true;initLine()}},e=>{console.warn(e);if(!lineStarted){lineStarted=true;initLine()}});
@@ -849,11 +857,12 @@ function renderAdmin(){
   const dates=SHOP.closedDates.slice().sort();
   const booked=d=>load().filter(b=>isActive(b)&&b.date===d).length;
   const ax=adminPhone&&getMember(adminPhone);
-  const tabs=[["cal","預約行事曆"],["phone","新增電話預約"],["price","價目設定"],...(LIFF_ID?[["lm","LINE 會員"]]:[]),...(F.member?[["member","會員集點"]]:[]),["wallet","儲值會員"],["cards","燙染紀錄卡"],["stat","消費統計"],["export","匯出紀錄"],["set","店家設定"]];
+  const tabs=[["cal","預約行事曆"],["income","記一筆收入"],["phone","新增電話預約"],["price","價目設定"],...(LIFF_ID?[["lm","LINE 會員"]]:[]),...(F.member?[["member","會員集點"]]:[]),["wallet","儲值會員"],["cards","燙染紀錄卡"],["stat","消費統計"],["export","匯出紀錄"],["set","店家設定"]];
   const sub=`<div class="subtabs">${tabs.map(([k,n])=>`<button class="chip" data-atab="${k}" aria-pressed="${adminTab===k}">${n}</button>`).join("")}${soundChip()}${instChip()}${CLOUD?`<button class="chip" data-signout>登出</button>`:""}</div>${instHTML()}`;
   let body;
   if(adminTab==="cal")body=calHTML();
   else if(adminTab==="phone")body=phoneHTML();
+  else if(adminTab==="income")body=incomeHTML();
   else if(adminTab==="wallet")body=walletHTML();
   else if(adminTab==="cards")body=cardsHTML();
   else if(adminTab==="stat")body=statHTML();
@@ -900,7 +909,7 @@ function renderAdmin(){
 }
 let adminPhone=null,adminRedeem=false,adminFlash="";
 let adminTab="cal",calMonth=0,calDay=ymd(new Date()),adminAct=null,phoneMsg="",phoneErr="",calD="" /* 行事曆只看某位設計師 */,calBlk="" /* 關閉時段：空白=全店 */,adminDz=null;
-const ST={pending:["待確認","past"],booked:["待確認","past"],confirmed:["已確認","on"],cancelled:["已取消","off"],declined:["已婉拒","off"]};
+const ST={pending:["待確認","past"],booked:["待確認","past"],confirmed:["已確認","on"],cancelled:["已取消","off"],declined:["已婉拒","off"],income:["現場收入","on"],void:["收入已刪除","off"]};
 let adminDur=null,adminRec=null,adminChk=null;
 const selfTxt=x=>[x.permDate||x.permAmt?`上次燙 ${x.permDate||""}${x.permAmt?" "+money(x.permAmt):""}`:"",x.dyeDate||x.dyeAmt?`上次染 ${x.dyeDate||""}${x.dyeAmt?" "+money(x.dyeAmt):""}`:""].filter(Boolean).join("；");
 const DUR_OPTS=[30,60,90,120,150,180,210,240,270,300,360];
@@ -908,7 +917,7 @@ const durSel=(id,v,auto)=>`<select class="t" id="${id}">${auto?`<option value=""
 function calHTML(){
   const now=new Date(),base=new Date(now.getFullYear(),now.getMonth()+calMonth,1),y=base.getFullYear(),m=base.getMonth();
   const multi=DS().length>1;if(calD&&!dById(calD))calD="";if(calBlk&&!dById(calBlk))calBlk="";
-  const first=base.getDay(),dim=new Date(y,m+1,0).getDate(),all=load().filter(b=>!calD||dOf(b)===calD),today=ymd(now);
+  const first=base.getDay(),dim=new Date(y,m+1,0).getDate(),all=load().filter(b=>!isInc(b)&&(!calD||dOf(b)===calD)),today=ymd(now);
   const cnt={};all.filter(isActive).forEach(b=>{(cnt[b.date]=cnt[b.date]||{p:0,c:0})[b.status==="confirmed"?"c":"p"]++});
   const cells=[];for(let i=0;i<first;i++)cells.push(`<span></span>`);
   for(let d=1;d<=dim;d++){const dt=new Date(y,m,d),k=ymd(dt),c=cnt[k],cl=isClosed(dt,k);
@@ -957,6 +966,50 @@ function calHTML(){
     ${bx&&dOff(bx,calDay)?`<p class="sec-note">${esc(bx.name)} 這天休假。</p>`:""}
     ${ts.length?`<div class="chips">${ts.map(t=>act.includes(t)&&!bl.includes(t)?`<button class="chip" disabled style="opacity:.45">${t} 已預約</button>`:`<button class="chip" data-blk="${t}" aria-pressed="${bl.includes(t)}">${bl.includes(t)?"✕ ":""}${t}</button>`).join("")}</div>`:`<p class="sec-note">這天已經沒有可以設定的時段。</p>`}`})()}`;
 }
+/* ===== 記一筆收入（現場客、賣產品等，不用先有預約） ===== */
+let incDay=null,incEdit=null,incDel=null,incMsg="",incErr="",incBusy=false,incForm=null;
+const incNew=()=>({amt:"",pay:"cash",item:"",note:""});
+const incItems=()=>[...allItems().map(i=>[i.name,i.price]),["產品販售",0],["其他",0]];
+function incRead(){if($("#i-amt"))Object.assign(incForm,{amt:$("#i-amt").value,note:$("#i-note").value})}
+function reInc(){const f=document.activeElement&&document.activeElement.id;incRead();reAdmin();if(f&&/^i-(amt|note)$/.test(f))$("#"+f)?.focus()}
+function incomeHTML(){const today=ymd(new Date());incDay=incDay||today;incForm=incForm||incNew();const f=incForm;
+  const all=load().filter(b=>b.date===incDay&&counted(b)).sort((a,b)=>b.time.localeCompare(a.time)),inc=all.filter(isInc),bk=all.filter(b=>!isInc(b));
+  const pays=PAYS_CHK.filter(p=>p[0]==="cash"||p[0]==="wallet"||SHOP.pay.includes(p[0])||p[0]===f.pay),quick=WASH.map(w=>w.name);
+  return `<h2 class="sec">記一筆收入</h2><p class="sec-note">現場客、賣產品都能記，不用先有預約。</p>
+  <div class="card"><div class="row"><span class="name">${incDay===today?"今日收入":fmtDate(incDay)}</span><span class="name" style="white-space:nowrap;color:var(--gold)">${money(stSum(all))}</span></div>
+    <p class="meta">現場 ${inc.length} 筆 ${money(stSum(inc))}・預約 ${bk.length} 筆 ${money(stSum(bk))}</p></div>
+  <form id="i-f" class="card" style="margin-top:12px" novalidate>${incEdit?`<b>修改這筆收入</b>`:""}
+    <label class="f" for="i-amt" style="margin-top:0">金額</label><input class="t" id="i-amt" type="number" inputmode="numeric" min="1" placeholder="0" value="${esc(f.amt)}" style="font-size:34px;font-weight:700">
+    <label class="f">付款方式</label><div class="chips" style="margin-top:0">${pays.map(([id,n])=>`<button class="chip" type="button" data-ipay="${id}" aria-pressed="${f.pay===id}">${n}</button>`).join("")}</div>
+    ${f.pay==="wallet"?`<p class="meta">只記錄收入，不會扣儲值餘額；餘額請到「儲值會員」扣款。</p>`:""}
+    <label class="f">項目（可不選，點了會帶入價格）</label><div class="chips" style="margin-top:0">${WASH.map(w=>`<button class="chip" type="button" data-iitem="${esc(w.name)}" aria-pressed="${f.item===w.name}">${esc(w.name)}</button>`).join("")}</div>
+    <select class="t" id="i-item" aria-label="其他項目" style="margin-top:8px"><option value="">其他項目…</option>${incItems().filter(x=>!quick.includes(x[0])).map(([n,p])=>`<option value="${esc(n)}" ${f.item===n?"selected":""}>${esc(n)}${p?`（${money(p)}）`:""}</option>`).join("")}</select>
+    <div><div><label class="f" for="i-date">日期</label><input class="t" id="i-date" type="date" max="${today}" value="${incDay}"></div><div><label class="f" for="i-note">備註（選填）</label><input class="t" id="i-note" value="${esc(f.note)}"></div></div>
+    ${incErr?`<p class="err">${incErr}</p>`:""}${incMsg?`<p class="meta" style="color:var(--ok)">${incMsg}</p>`:""}
+    <div class="actions"><button class="btn" type="submit" style="flex:1" ${incBusy?"disabled":""}>${incEdit?"儲存修改":"記下這筆"}</button>${incEdit?`<button class="btn ghost" type="button" data-iedit-no>取消</button>`:""}</div></form>
+  <h2 class="sec" style="font-size:21px">${incDay===today?"今天":fmtDate(incDay)}的明細</h2><p class="sec-note">已過時間的預約會自動算進來，不用再記一次。</p>
+  ${all.length?`<table class="htab"><thead><tr><th scope="col">時間</th><th scope="col">來源</th><th scope="col">項目</th><th scope="col">金額</th></tr></thead><tbody>${all.map(b=>`<tr><td>${b.time}</td><td>${isInc(b)?"現場":"預約"}</td><td>${esc((b.items||[]).map(i=>i.name).join("、")||"未指定項目")}${isInc(b)?"":`<small>${esc(b.name||"")}</small>`}${b.note&&isInc(b)?`<small>${esc(b.note)}</small>`:""}${isInc(b)?`<div class="chips" style="margin-top:4px">${incDel===b.id?`<button class="chip" data-idel-yes="${b.id}" style="color:var(--danger)">確定刪除</button><button class="chip" data-idel="">不刪</button>`:`<button class="chip" data-iedit="${b.id}">修改</button><button class="chip" data-idel="${b.id}">刪除</button>`}</div>`:""}</td><td>${money(realOf(b))}<small>${b.paid?payName(b.paid.pay):"預估"}</small></td></tr>`).join("")}</tbody></table>`:`<p class="meta">還沒有收入紀錄。</p>`}`}
+$("#v-admin").addEventListener("change",e=>{if(e.target.id==="i-item"){incRead();const x=incItems().find(i=>i[0]===e.target.value);incForm.item=x?x[0]:"";if(x&&x[1])incForm.amt=x[1];reAdmin()}
+  if(e.target.id==="i-date"&&e.target.value&&e.target.value<=ymd(new Date())){incRead();incDay=e.target.value;incMsg="";reAdmin()}});
+$("#v-admin").addEventListener("click",e=>{const t=e.target.closest("[data-ipay],[data-iitem],[data-iedit],[data-iedit-no],[data-idel],[data-idel-yes]");if(!t)return;const d=t.dataset;incRead();incMsg=incErr="";
+  if(d.ipay)incForm.pay=d.ipay;
+  if(d.iitem){const on=incForm.item!==d.iitem,x=incItems().find(i=>i[0]===d.iitem);incForm.item=on?d.iitem:"";if(on&&x)incForm.amt=x[1]}
+  if(d.iedit){const b=load().find(x=>x.id===d.iedit);if(b){incEdit=b.id;incDel=null;incForm={amt:b.paid.amount,pay:b.paid.pay,item:((b.items||[])[0]||{}).name||"",note:b.note||""}}}
+  if("ieditNo" in d){incEdit=null;incForm=incNew()}
+  if("idel" in d)incDel=d.idel||null;
+  if(d.idelYes){const id=d.idelYes;incDel=null;if(incEdit===id){incEdit=null;incForm=incNew()}
+    updIncome(id,{status:"void",voidAt:new Date().toISOString()}).then(()=>{incMsg="已刪除這筆收入。"}).catch(er=>{console.warn(er);incErr="網路不穩，沒有刪除，請再試一次。"}).then(reInc);return}
+  reAdmin();if(d.iedit)$("#i-amt")?.focus()});
+$("#v-admin").addEventListener("submit",async e=>{if(e.target.id!=="i-f")return;e.preventDefault();if(incBusy)return;incRead();incMsg=incErr="";
+  const f=incForm,amt=Math.round(+f.amt),now=new Date(),t=now.toISOString();
+  if(!(amt>0)){incErr="請輸入金額。";reAdmin();return $("#i-amt").focus()}
+  const v={date:incDay,items:f.item?[{name:f.item,price:amt}]:[],total:amt,note:f.note.trim(),paid:{amount:amt,pay:f.pay,at:t}};
+  incBusy=true;reAdmin();
+  try{if(incEdit)await updIncome(incEdit,{...v,updatedAt:t});
+    else await saveIncome({...v,time:`${pad(now.getHours())}:${pad(now.getMinutes())}`,status:"income",source:"walkin",name:"",phone:"",code:"",createdAt:t});
+    incMsg=`${incEdit?"已修改":"已記下"}：${money(amt)}・${payName(f.pay)}`;incEdit=null;incForm=incNew();if(stAll)stAt=0;$("#i-amt").value=$("#i-note").value=""}
+  catch(er){console.warn(er);incErr="網路不穩，沒有存檔成功，請再試一次。"}
+  incBusy=false;reAdmin()});
 function phoneHTML(){
   const items=allItems();
   return `<h2 class="sec">新增電話預約</h2><p class="sec-note">客人打電話來時由店家登記，登記後直接算「已確認」，時段會鎖住。</p>
@@ -1161,7 +1214,7 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.wd){const i=+t.dataset.wd,a=SHOP.closedWeekdays;a.includes(i)?a.splice(a.indexOf(i),1):a.push(i);saveSettings();renderAdmin();renderMenu()}
   else if(t.dataset.rmdate){SHOP.closedDates=SHOP.closedDates.filter(d=>d!==t.dataset.rmdate);saveSettings();renderAdmin()}
 });
-$("#v-admin").addEventListener("submit",async e=>{if(/^[wcx]-/.test(e.target.id))return;e.preventDefault();
+$("#v-admin").addEventListener("submit",async e=>{if(/^[wcxi]-/.test(e.target.id))return;e.preventDefault();
   if(e.target.id==="lg"){adminLoginErr="";try{await fauth.signInWithEmailAndPassword(loginId($("#lg-email").value),$("#lg-pw").value)}catch(er){adminLoginErr="帳號或密碼不正確。";renderAdmin()}return}
   if(e.target.id==="pf"){phoneMsg=phoneErr="";
     const name=$("#p-name").value.trim(),phone=$("#p-phone").value.replace(/\D/g,""),date=$("#p-date").value,time=$("#p-time").value,note=$("#p-note").value.trim();
@@ -1660,15 +1713,15 @@ function statTabs(){return `<div class="subtabs">${[["item","項目統計"],["mo
 function statHTML(){const now=new Date();statMonth=statMonth||ymd(new Date(now.getFullYear(),now.getMonth(),1)).slice(0,7);
   if(!stErr)loadStat();
   if(CLOUD&&!stAll)return `<h2 class="sec">消費統計</h2>${stErr?`<p class="err">預約紀錄讀取失敗，請檢查網路。 <button class="chip" type="button" data-stretry>重試</button></p>`:`<p class="meta">讀取完整預約紀錄中…</p>`}`;
-  const all=statBookings().filter(cameIn),bs=all.filter(b=>(b.date||"").slice(0,7)===statMonth);
-  const head=`<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約，預設都算有來，標記「未到」的不計入。有登記實收的預約以實收計，沒登記的仍是價目表預估價（標示「起」的以起價計）。登記實收的預約，項目金額依價目表比例分攤。儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
+  const all=statBookings().filter(counted),bs=all.filter(b=>(b.date||"").slice(0,7)===statMonth);
+  const head=`<h2 class="sec">消費統計</h2><p class="sec-note">統計已確認且已過的預約，加上「記一筆收入」登記的現場收入。預約預設都算有來，標記「未到」的不計入。有登記實收的預約以實收計，沒登記的仍是價目表預估價（標示「起」的以起價計）。登記實收的預約，項目金額依價目表比例分攤。儲值扣款與燙染紀錄不在這裡加總，避免和預約重複計算。</p>
   <div class="card"><label class="f" for="st-month">統計月份</label><input class="t" id="st-month" type="month" value="${statMonth}"></div>`;
-  return head+statTabs()+`<div style="margin-top:12px">${statView==="mon"?statMonthHTML(all):statView==="day"?statDayHTML(bs):statView==="cust"?statCustHTML(all):statItemHTML(bs)}</div>`}
+  return head+statTabs()+`<div style="margin-top:12px">${statView==="mon"?statMonthHTML(all):statView==="day"?statDayHTML(bs):statView==="cust"?statCustHTML(all.filter(cameIn)):statItemHTML(bs)}</div>`}
 function statItemHTML(bs){const agg={};let total=0,up=false,cnt=0;
   bs.forEach(b=>{itemsReal(b).forEach(i=>{const p=i.price||0,a=agg[i.name]=agg[i.name]||{n:0,sum:0,up:false};a.n++;a.sum+=p;total+=p;cnt++;if(i.up&&!b.paid){a.up=true;up=true}})});
   const rows=Object.entries(agg).sort((x,y)=>y[1].sum-x[1].sum||y[1].n-x[1].n);
   const pct=s=>total?Math.round(s/total*100)+"%":"－";
-  return `<div class="card"><div class="row"><span class="name">${statMonth.replace("-","年")}月銷售額</span><span class="name" style="white-space:nowrap">${money(total)}${up?" 起":""}</span></div><p class="meta">${bs.length} 筆預約（${bs.filter(b=>b.paid).length} 筆已登記實收，其餘為預估），共 ${cnt} 項消費</p></div>
+  return `<div class="card"><div class="row"><span class="name">${statMonth.replace("-","年")}月銷售額</span><span class="name" style="white-space:nowrap">${money(total)}${up?" 起":""}</span></div><p class="meta">${bs.length} 筆消費（現場 ${bs.filter(isInc).length} 筆；${bs.filter(b=>b.paid).length} 筆已登記實收，其餘為預估），共 ${cnt} 項消費</p></div>
   ${rows.length?`<table class="htab"><thead><tr><th scope="col">消費項目</th><th scope="col">次數</th><th scope="col">金額</th><th scope="col">占比</th></tr></thead><tbody>${rows.map(([name,a])=>`<tr><td>${esc(name)}</td><td>${a.n}</td><td>${money(a.sum)}${a.up?" 起":""}</td><td>${pct(a.sum)}</td></tr>`).join("")}</tbody></table>`:`<p class="meta">這個月還沒有已確認的消費紀錄。</p>`}`}
 function statMonthHTML(all){const [y,m]=statMonth.split("-").map(Number),rows=[];
   for(let k=11;k>=0;k--){const key=ymd(new Date(y,m-1-k,1)).slice(0,7),bs=all.filter(b=>(b.date||"").slice(0,7)===key),it=new Map();
@@ -1679,13 +1732,13 @@ function statMonthHTML(all){const [y,m]=statMonth.split("-").map(Number),rows=[]
   const near=rows.slice(-3),cur=names.filter(name=>near.some(r=>r.it.has(name)));
   return `<p class="sec-note">最近 12 個月，到所選月份為止。橫條長度依金額比例。</p>
   <label class="f" for="st-item">比較項目</label><select class="t" id="st-item"><option value="">全部項目</option>${names.map(name=>`<option value="${esc(name)}" ${name===statItem?"selected":""}>${esc(name)}</option>`).join("")}</select>
-  <table class="htab"><thead><tr><th scope="col">月份</th><th scope="col">${statItem?"次數":"預約"}</th><th scope="col">金額</th></tr></thead><tbody>${show.map(r=>`<tr><td>${r.key.replace("-","/")}</td><td>${r.n}</td><td>${money(r.sum)}${stBar(r.sum,mx)}</td></tr>`).join("")}</tbody></table>
+  <table class="htab"><thead><tr><th scope="col">月份</th><th scope="col">${statItem?"次數":"筆數"}</th><th scope="col">金額</th></tr></thead><tbody>${show.map(r=>`<tr><td>${r.key.replace("-","/")}</td><td>${r.n}</td><td>${money(r.sum)}${stBar(r.sum,mx)}</td></tr>`).join("")}</tbody></table>
   ${cur.length?`<h2 class="sec" style="font-size:17px">各項目近 3 個月</h2>
   <table class="htab st3"><thead><tr><th scope="col">消費項目</th>${near.map(r=>`<th scope="col">${+r.key.slice(5)}月</th>`).join("")}</tr></thead><tbody>${cur.map(name=>`<tr><td>${esc(name)}</td>${near.map(r=>{const a=r.it.get(name);return `<td>${a?`${a.n} 次<small>${money(a.sum)}</small>`:"－"}</td>`}).join("")}</tr>`).join("")}</tbody></table>`:""}`}
 function statDayHTML(bs){const by={};bs.forEach(b=>{const a=by[b.date]=by[b.date]||{c:0,sum:0};a.c++;a.sum+=stSum([b])});
   const days=Object.keys(by).sort(),tot=stSum(bs),mx=Math.max(1,...days.map(d=>by[d].sum));
-  return `<p class="sec-note">${statMonth.replace("-","年")}月每天的預約數與金額，只列有預約的日子。</p>
-  ${days.length?`<table class="htab"><thead><tr><th scope="col">日期</th><th scope="col">預約</th><th scope="col">金額</th></tr></thead><tbody>${days.map(d=>`<tr><td>${d.slice(5).replace("-","/")}</td><td>${by[d].c}</td><td>${money(by[d].sum)}${stBar(by[d].sum,mx)}</td></tr>`).join("")}</tbody></table><p class="meta">有預約的日子平均 ${money(Math.round(tot/days.length))}</p>`:`<p class="meta">這個月還沒有已確認的預約。</p>`}`}
+  return `<p class="sec-note">${statMonth.replace("-","年")}月每天的筆數與金額（預約加現場收入），只列有收入的日子。</p>
+  ${days.length?`<table class="htab"><thead><tr><th scope="col">日期</th><th scope="col">筆數</th><th scope="col">金額</th></tr></thead><tbody>${days.map(d=>`<tr><td>${d.slice(5).replace("-","/")}</td><td>${by[d].c}</td><td>${money(by[d].sum)}${stBar(by[d].sum,mx)}</td></tr>`).join("")}</tbody></table><p class="meta">有收入的日子平均 ${money(Math.round(tot/days.length))}</p>`:`<p class="meta">這個月還沒有收入紀錄。</p>`}`}
 function statCustHTML(all){const by={};all.forEach(b=>{const p=b.phone||"";if(!p)return;const c=by[p]=by[p]||{name:b.name,n:0,sum:0,first:b.date};c.n++;c.sum+=stSum([b]);if(b.date<c.first)c.first=b.date;if(b.name)c.name=b.name});
   const list=Object.values(by),repeat=list.filter(c=>c.n>=2).length,newIn=list.filter(c=>(c.first||"").slice(0,7)===statMonth).length;
   const avg=all.length?Math.round(stSum(all)/all.length):0,top=list.slice().sort((a,b)=>b.n-a.n||b.sum-a.sum).slice(0,10);
@@ -1710,7 +1763,7 @@ async function doExport(kind){const from=xFrom,to=xTo,inR=d=>d>=from&&d<=to;let 
   if(kind==="bookings"){let l;if(CLOUD){const q=await fdb.collection("bookings").where("date",">=",from).where("date","<=",to).get();l=q.docs.map(d=>d.data())}else l=load().filter(b=>inR(b.date));
     l.sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
     rows=[["日期","時間","設計師","姓名","手機","服務項目","預估金額","付款方式","狀態","來源","預約代碼","備註","建立時間","確認時間","取消時間","客人自填燙染","實收金額","實收付款方式","未到"],
-      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),DS().length?(dName(dOf(b))||b.designerName||""):"",b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):"",b.paid&&!b.noShow?b.paid.amount:"",b.paid&&!b.noShow?payName(b.paid.pay):"",b.noShow?"未到":""])];name="Bookings"}
+      ...l.map(b=>[b.date,b.time+"–"+addMin(b.time,b.dur||SHOP.step),DS().length?(dName(dOf(b))||b.designerName||""):"",b.name,fmtPhone(b.phone||""),(b.items||[]).map(i=>i.name).join("、"),b.total?b.total+(b.up?" 起":""):"",b.pay?payName(b.pay):"",(ST[b.status]||[b.status])[0],b.source==="walkin"?"現場":b.source==="phone"?"電話預約":"線上預約",b.code,b.note||"",localDT(b.createdAt),localDT(b.confirmedAt),localDT(b.cancelledAt||b.declinedAt),b.self?selfTxt(b.self):"",b.paid&&!b.noShow&&b.status!=="void"?b.paid.amount:"",b.paid&&!b.noShow&&b.status!=="void"?payName(b.paid.pay):"",b.noShow?"未到":""])];name="Bookings"}
   else if(kind==="wallet"){const ws=await findWallets(null,true);rows=[["時間","會員","手機","類型","金額","贈品","異動後餘額","實收金額","付款方式","說明","經手人"]];const all=[];
     for(const w of ws){const logs=await getLogs(w.tk);logs.forEach(x=>{if(inR(ymd(new Date(x.t))))all.push([x.t,w,x])})}
     all.sort((a,b)=>a[0].localeCompare(b[0]));
