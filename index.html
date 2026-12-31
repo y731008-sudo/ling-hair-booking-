@@ -60,6 +60,7 @@ h2.sec::after{content:"";flex:1;height:1px;background:var(--line)}
 .card.sel{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold)}
 .row{display:flex;align-items:baseline;gap:10px;justify-content:space-between}
 .name{font-family:var(--f-display);font-size:24px;font-weight:700;min-width:0}
+.ptag{display:inline-block;vertical-align:middle;background:var(--danger);color:var(--card);font-family:var(--f-body);font-size:15px;font-weight:700;line-height:1.5;border-radius:6px;padding:2px 8px;white-space:nowrap}
 .price{font-family:var(--f-display);font-size:25px;color:var(--gold);white-space:nowrap;font-variant-numeric:tabular-nums}
 .price small{font-size:16px;margin-left:2px}
 .inc{margin:8px 0 0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:6px}
@@ -419,6 +420,7 @@ function chosenItems(){
 /* 已選項目裡，這一天暫停預約的 */
 const pausedOn=(items,k)=>items.filter(x=>PAUSES.some(p=>k>=p.from&&k<=p.to&&p.ids.includes(x.id)));
 const pauseNote=id=>PAUSES.filter(p=>p.ids.includes(id)&&p.to>=ymd(new Date())).map(p=>`${fmtDate(p.from)}到 ${fmtDate(p.to)}暫停預約`).join("、");
+const pauseTag=id=>PAUSES.filter(p=>p.ids.includes(id)&&p.to>=ymd(new Date())).map(p=>{const f=k=>k.slice(5).split("-").map(Number).join("/");return ` <span class="ptag">${f(p.from)}～${f(p.to)} 此項目暫停</span>`}).join("");
 function totals(items){return {sum:items.reduce((a,b)=>a+b.price,0),up:items.some(i=>i.up)}}
 
 /* ===== 價目表畫面 ===== */
@@ -439,8 +441,8 @@ function renderMenu(){
     ${SERIES.map(([k,n])=>{const c=seriesCount(k);return `<button class="chip" role="tab" data-series="${k}" aria-pressed="${menuTab===k}" style="flex:1 0 auto;padding:6px 10px;border-radius:999px;font-size:15px">${n}${c?` <b style="color:var(--gold)">${c}</b>`:""}</button>`}).join("")}</div>`);
   if(menuTab==="wash"){h.push(`<h2 class="sec">洗護方案</h2><p class="sec-note">每個方案擇一，皆含洗後保養與專業吹整。</p><div class="list">`);
   for(const w of WASH){const on=sel.wash===w.id;
-    h.push(`<div class="card${on?" sel":""}"><div class="row"><span class="name">${w.name}</span><span class="price">${money(w.price)}</span></div>
-    ${incHTML(w.inc)}${pauseNote(w.id)?`<p class="meta" style="margin:8px 0 0;color:var(--danger)">${pauseNote(w.id)}</p>`:""}<button class="pick" data-wash="${w.id}">${on?"已選擇 ✓":"選這個方案"}</button></div>`);}
+    h.push(`<div class="card${on?" sel":""}"><div class="row"><span class="name">${w.name}${pauseTag(w.id)}</span><span class="price">${money(w.price)}</span></div>
+    ${incHTML(w.inc)}<button class="pick" data-wash="${w.id}">${on?"已選擇 ✓":"選這個方案"}</button></div>`);}
   h.push(`</div>`)}
   if(menuTab==="care"){h.push(`<h2 class="sec">髮膜護髮</h2><p class="sec-note">依髮長計價，點選髮長即可加入。</p><div class="list">`);
   for(const c of CARE){const s=sel.care[c.id];
