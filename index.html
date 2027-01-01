@@ -361,7 +361,7 @@ async function saveCheckout(b,amount,pay){const paid={amount,pay,at:new Date().t
   await fdb.collection("bookings").doc(b.id).update({paid})}
 /* 已確認且已過時間的預約預設算有來；客人沒來才標記 noShow（可取消標記），預約狀態不變 */
 /* 服務時間已開始、還沒結束：客人臨時才說不來時，店家可以取消並釋出剩下的時段 */
-const isOngoing=b=>isActive(b)&&isPast(b.date,b.time)&&!isPast(b.date,addMin(b.time,b.dur||SHOP.step));
+const isOngoing=b=>isActive(b)&&isPast(b.date,b.time)&&new Date()-new Date(`${b.date}T${b.time}:00`)<(b.dur||SHOP.step)*6e4;
 const isDone=b=>b.status==="confirmed"&&isPast(b.date,b.time),cameIn=b=>isDone(b)&&!b.noShow;
 async function saveNoShow(b,on){const v={noShow:on,noShowAt:new Date().toISOString()};
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
@@ -730,7 +730,7 @@ function renderMine(){
   <div class="actions"><button class="btn" type="submit">查詢</button></div></form>
   <div id="res" class="list" style="margin-top:16px"><p class="empty">預約代碼在預約完成畫面上${LINE_OA_ID?"，也會出現在 LINE 通知裡":""}。</p></div>`;
 }
-const stTag=b=>{const past=isPast(b.date,b.time);return b.status==="cancelled"?`<span class="status off">已取消</span>`:b.status==="declined"?`<span class="status off">店家無法安排</span>`:past?`<span class="status off">已過期</span>`:b.status==="confirmed"?`<span class="status on">✓ 預約成功</span>`:`<span class="status past">待店家確認</span>`};
+const stTag=b=>{const past=isPast(b.date,b.time);return b.status==="cancelled"?`<span class="status off">已取消</span>`:b.status==="declined"?`<span class="status off">店家無法安排</span>`:past&&!b.canCancel?`<span class="status off">已過期</span>`:b.status==="confirmed"?`<span class="status on">✓ 預約成功</span>`:`<span class="status past">待店家確認</span>`};
 async function doLookup(mode){const res=$("#res");let cred;
   if(mode==="line"){if(!lineUser)return lineLogin("mine");cred={idToken:liff.getIDToken()}}
   else if(mode==="again")cred=lastCred;
@@ -749,8 +749,8 @@ async function doLookup(mode){const res=$("#res");let cred;
     <p class="meta">${b.items.map(i=>esc(i.name)).join("、")}</p>
     <p class="meta">預估 ${money(b.total)}${b.up?" 起":""}${F.pay&&b.pay?`・${payName(b.pay)}`:""}${b.note?`・備註：${esc(b.note)}`:""}</p>
     ${b.status==="pending"&&!past?`<p class="meta" style="color:var(--gold)">店家確認後才算預約成功${b.line?"，結果會用 LINE 通知你":""}。</p>`:""}
-    ${isActive(b)&&!past?(pendingCancel===b.id
-      ?`<div class="confirm">確定要取消這筆預約嗎？取消後時段會釋出給其他客人。<div class="actions"><button class="btn danger" data-cancel-yes="${b.id}">確定取消</button><button class="btn ghost" data-cancel-no>保留預約</button></div></div>`
+    ${isActive(b)&&(!past||b.canCancel)?(pendingCancel===b.id
+      ?`<div class="confirm">${past?"預約時間已經開始了，":""}確定要取消這筆預約嗎？取消後時段會釋出給其他客人。<div class="actions"><button class="btn danger" data-cancel-yes="${b.id}">確定取消</button><button class="btn ghost" data-cancel-no>保留預約</button></div></div>`
       :`<div class="actions"><button class="btn ghost" data-cancel="${b.id}">取消預約</button></div>`):""}
     </div>`}).join("");
 }
