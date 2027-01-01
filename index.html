@@ -349,7 +349,7 @@ async function addBooking(b){
   batch.set(fdb.collection("avail").doc(ref.id),{date:b.date,time:b.time,dur:b.dur||SHOP.step,status:b.status,...(b.designer?{designer:b.designer}:{})});
   await batch.commit();return b}
 /* 店家改狀態（確認、婉拒、取消）；改完請後端用 LINE 通知客人（客人有綁定 LINE 才會發） */
-async function changeStatus(b,st){const t=new Date().toISOString(),extra=st==="cancelled"?{cancelledBy:"shop"}:{};
+async function changeStatus(b,st,by="shop"){const t=new Date().toISOString(),extra=st==="cancelled"?{cancelledBy:by}:{};
   if(!CLOUD){const l=load(),x=l.find(y=>y.code===b.code&&y.date===b.date&&y.time===b.time&&isActive(y));if(x){Object.assign(x,{status:st,[st+"At"]:t},extra);save(l)}return}
   // 預約本身先更新；空檔表只給客人看哪些時段可選，它比對不到（或同步失敗）不能擋住店家確認
   await fdb.collection("bookings").doc(b.id).update({status:st,[st+"At"]:t,...extra});
@@ -360,6 +360,8 @@ async function saveCheckout(b,amount,pay){const paid={amount,pay,at:new Date().t
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){x.paid=paid;save(l)}return}
   await fdb.collection("bookings").doc(b.id).update({paid})}
 /* 已確認且已過時間的預約預設算有來；客人沒來才標記 noShow（可取消標記），預約狀態不變 */
+/* 服務時間已開始、還沒結束：客人臨時才說不來時，店家可以取消並釋出剩下的時段 */
+const isOngoing=b=>isActive(b)&&isPast(b.date,b.time)&&!isPast(b.date,addMin(b.time,b.dur||SHOP.step));
 const isDone=b=>b.status==="confirmed"&&isPast(b.date,b.time),cameIn=b=>isDone(b)&&!b.noShow;
 async function saveNoShow(b,on){const v={noShow:on,noShowAt:new Date().toISOString()};
   if(!CLOUD){const l=load(),x=l.find(y=>bkey(y)===bkey(b));if(x){Object.assign(x,v);save(l)}return}
@@ -959,7 +961,8 @@ function calHTML(){
       <label class="f" for="k-pay">付款方式</label><select class="t" id="k-pay">${PAYS_CHK.map(([id,n])=>`<option value="${id}" ${id===((b.paid&&b.paid.pay)||b.pay||"cash")?"selected":""}>${n}</option>`).join("")}</select><p class="meta">選「儲值扣款」只會記下這筆實收，不會扣儲值餘額；要扣餘額請到「儲值會員」扣款。</p>
       <div class="actions"><button class="btn" type="submit">儲存</button><button class="btn ghost" type="button" data-achk-no>取消</button></div></form>`:""}
     ${act?(adminAct&&adminAct.key===k?`<div class="confirm">${adminAct.type==="decline"?"確定婉拒這筆預約？":"確定取消這筆預約？"}時段會重新開放。<div class="actions"><button class="btn danger" data-ayes="${bkey(b)}">確定</button><button class="btn ghost" data-ano>先不要</button></div></div>`
-      :`<div class="actions">${b.status!=="confirmed"?`<button class="btn" data-aconfirm="${bkey(b)}">確認預約</button><button class="btn ghost" data-adecline="${bkey(b)}">婉拒</button>`:`<button class="btn ghost" data-acancel="${bkey(b)}">取消預約</button>`}</div>`):""}
+      :`<div class="actions">${b.status!=="confirmed"?`<button class="btn" data-aconfirm="${bkey(b)}">確認預約</button><button class="btn ghost" data-adecline="${bkey(b)}">婉拒</button>`:`<button class="btn ghost" data-acancel="${bkey(b)}">取消預約</button>`}</div>`):isOngoing(b)?(adminAct&&adminAct.key===k?`<div class="confirm">客人臨時取消嗎？這筆會改成「已取消」，不計入消費，剩下的時段馬上重新開放，不會傳 LINE 給客人。<div class="actions"><button class="btn danger" data-arelyes="${k}">確定釋出</button><button class="btn ghost" data-ano>先不要</button></div></div>`
+      :`<div class="actions"><button class="btn ghost" data-arel="${k}">客人臨時取消，釋出時段</button></div>`):""}
     </div>`}).join(""):`<p class="sec-note">這天還沒有預約。</p>`}</div>
   <div class="actions"><button class="btn" data-atab="phone">在這天新增電話預約</button></div>
   ${isClosed(dd,calDay)?"":(()=>{const bx=calBlk&&dById(calBlk),bl=((bx?bx.blocked:SHOP.blocked)||{})[calDay]||[],o=occ(calDay,null,calBlk),act=Object.keys(o),ts=slotsOf().filter(t=>!isPast(calDay,t));
@@ -1148,7 +1151,7 @@ $("#v-admin").addEventListener("click",async e=>{const t=e.target.closest("butto
 
 /* 用預約編號找人：代碼只有兩位數，過去的預約可能用過同一個代碼 */
 const bkey=b=>b.id||(b.code+"_"+b.date+"_"+b.time);
-function setStatus(key,st){const b=load().find(x=>bkey(x)===key&&isActive(x));if(b)changeStatus(b,st).then(()=>{if(!CLOUD)renderAdmin()}).catch(er=>{console.warn(er);adminFlash="更新失敗（"+(er.code||er.message||"未知錯誤")+"）。請檢查網路，或截圖回報。";renderAdmin()})}
+function setStatus(key,st,by){const b=load().find(x=>bkey(x)===key&&isActive(x));if(b)changeStatus(b,st,by).then(()=>{if(!CLOUD)renderAdmin()}).catch(er=>{console.warn(er);adminFlash="更新失敗（"+(er.code||er.message||"未知錯誤")+"）。請檢查網路，或截圖回報。";renderAdmin()})}
 $("#v-admin").addEventListener("change",e=>{
   if(e.target.id==="a-goal"){const n=Math.max(1,Math.min(30,parseInt(e.target.value)||10));SHOP.goal=n;saveSettings();renderAdmin();renderMember()}
   if(e.target.id==="a-reward"){SHOP.reward=e.target.value;saveSettings();renderMember()}
@@ -1189,6 +1192,9 @@ $("#v-admin").addEventListener("click",e=>{const t=e.target.closest("button");if
   if(t.dataset.adecline){adminAct={key:t.dataset.adecline,type:"decline"};re();return}
   if(t.dataset.acancel){adminAct={key:t.dataset.acancel,type:"cancel"};re();return}
   if(t.dataset.ano!==undefined){adminAct=null;re();return}
+  if(t.dataset.arel){adminAct={key:t.dataset.arel,type:"release"};re();return}
+  /* 記成客人取消：後端就不會傳「店家已取消你的預約」給客人 */
+  if(t.dataset.arelyes){setStatus(t.dataset.arelyes,"cancelled","customer");adminAct=null;re();return}
   if(t.dataset.ayes){setStatus(t.dataset.ayes,adminAct&&adminAct.type==="decline"?"declined":"cancelled");adminAct=null;re();return}
   if(t.dataset.adur){adminDur=adminDur===t.dataset.adur?null:t.dataset.adur;adminRec=null;re();return}
   if(t.dataset.adurNo!==undefined){adminDur=null;re();return}
